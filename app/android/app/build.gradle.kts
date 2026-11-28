@@ -6,7 +6,7 @@ plugins {
 
 android {
     namespace = "com.ashura.oni_messenger"
-    compileSdk = flutter.compileSdkVersion
+    compileSdk = maxOf(37, flutter.compileSdkVersion)  // exigé par certains paquets (appels, scanner…)
     ndkVersion = flutter.ndkVersion
 
     compileOptions {
