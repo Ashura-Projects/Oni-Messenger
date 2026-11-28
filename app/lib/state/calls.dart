@@ -2,6 +2,7 @@ import 'dart:async';
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter_webrtc/flutter_webrtc.dart';
+import 'package:permission_handler/permission_handler.dart';
 
 import '../models.dart';
 import 'session.dart';
@@ -31,6 +32,10 @@ class Calls extends ChangeNotifier {
   bool _remoteSet = false;
   StreamSubscription? _sub;
   Timer? _ringTimeout;
+  Timer? _connectTimeout;
+  List<Map<String, dynamic>>? _iceServers;
+  Future<RTCPeerConnection>? _preparing;
+  int _gen = 0;
 
   Calls(this.s) {
     _sub = s.rt.events.listen((ev) {
@@ -44,30 +49,82 @@ class Calls extends ChangeNotifier {
   void dispose() {
     _sub?.cancel();
     _ringTimeout?.cancel();
-    unawaited(_closePeer());
+    _connectTimeout?.cancel();
+    unawaited(_reset());
     super.dispose();
   }
 
-  void _signal(String to, Map<String, dynamic> payload) => s.rt.send({'type': 'call', 'to': to, 'payload': payload});
+  bool _signal(String to, Map<String, dynamic> payload) => s.rt.send({'type': 'call', 'to': to, 'payload': payload});
 
-  Future<void> _setupPeer() async {
-    await _closePeer();
-    final ice = await s.api.get('/api/turn');
-    final pc = await createPeerConnection({'iceServers': ice['iceServers'], 'sdpSemantics': 'unified-plan'});
-    _pc = pc;
-    _remoteSet = false;
-    final local = await navigator.mediaDevices.getUserMedia({'audio': true, 'video': false});
-    _local = local;
-    for (final t in local.getAudioTracks()) {
-      await pc.addTrack(t, local);
+  /// Serveurs ICE : ceux du serveur (TURN + STUN), gardés en mémoire pour ne pas les redemander à
+  /// chaque appel, avec un STUN public de secours si le serveur ne répond pas.
+  Future<List<Map<String, dynamic>>> _ice() async {
+    final cached = _iceServers;
+    if (cached != null) return cached;
+    try {
+      final r = await s.api.get('/api/turn');
+      final list = (r['iceServers'] as List?)?.cast<Map<String, dynamic>>();
+      if (list != null && list.isNotEmpty) return _iceServers = list;
+    } catch (_) {
+      /* serveur injoignable : le STUN public ci-dessous suffit parfois */
     }
+    return _iceServers = [
+      {
+        'urls': ['stun:stun.l.google.com:19302', 'stun:stun1.l.google.com:19302'],
+      },
+    ];
+  }
+
+  /// Le téléphone doit-il autoriser le micro ? (demandé tôt pour que décrocher soit rapide)
+  Future<bool> _ensureMic() async {
+    try {
+      final st = await Permission.microphone.status;
+      if (st.isGranted || st.isLimited) return true;
+      final r = await Permission.microphone.request();
+      return r.isGranted || r.isLimited;
+    } catch (_) {
+      return true; // pas d'API de permission ici : getUserMedia tranchera
+    }
+  }
+
+  /// Crée (une seule fois) la connexion pair-à-pair, sans ouvrir le micro.
+  Future<RTCPeerConnection> _peer() async {
+    final existing = _pc;
+    if (existing != null) return existing;
+    final running = _preparing;
+    if (running != null) return running;
+    final gen = _gen;
+    final future = _createPeer();
+    _preparing = future;
+    try {
+      final pc = await future;
+      if (gen != _gen) {
+        // Appel raccroché pendant la préparation : on jette la connexion créée entre-temps.
+        try {
+          await pc.close();
+        } catch (_) {}
+        throw StateError('appel annulé');
+      }
+      _pc = pc;
+      return pc;
+    } finally {
+      _preparing = null;
+    }
+  }
+
+  Future<RTCPeerConnection> _createPeer() async {
+    final ice = await _ice();
+    final pc = await createPeerConnection({'iceServers': ice, 'sdpSemantics': 'unified-plan'});
+    _remoteSet = false;
     pc.onIceCandidate = (c) {
       final p = peer;
-      if (p == null || c.candidate == null) return;
+      if (p == null || c.candidate == null || state == CallState.idle) return;
       _signal(p.id, {'kind': 'ice', 'candidate': c.candidate, 'sdpMid': c.sdpMid, 'sdpMLineIndex': c.sdpMLineIndex});
     };
     pc.onConnectionState = (st) {
       if (st == RTCPeerConnectionState.RTCPeerConnectionStateConnected) {
+        _connectTimeout?.cancel();
+        _connectTimeout = null;
         state = CallState.active;
         connecting = false;
         startedAt ??= DateTime.now();
@@ -80,15 +137,28 @@ class Calls extends ChangeNotifier {
     pc.onIceConnectionState = (st) {
       if (st == RTCIceConnectionState.RTCIceConnectionStateFailed) _end('Connexion perdue.');
     };
-    // Le son sort par l'écouteur tant que le haut-parleur n'est pas demandé.
+    return pc;
+  }
+
+  /// Ouvre le micro et l'ajoute à la connexion.
+  Future<bool> _openMic(RTCPeerConnection pc) async {
+    if (!await _ensureMic()) return false;
+    final local = await navigator.mediaDevices.getUserMedia({'audio': true, 'video': false});
+    _local = local;
+    for (final t in local.getAudioTracks()) {
+      await pc.addTrack(t, local);
+    }
     try {
       await Helper.setSpeakerphoneOn(false);
     } catch (_) {}
+    return true;
   }
 
-  Future<void> _closePeer() async {
+  Future<void> _reset() async {
+    _gen++;
     final pc = _pc;
     _pc = null;
+    _preparing = null;
     _remoteSet = false;
     for (final t in _local?.getTracks() ?? <MediaStreamTrack>[]) {
       try {
@@ -116,6 +186,23 @@ class Calls extends ChangeNotifier {
     }
   }
 
+  /// Attend que le temps réel soit connecté (après un retour au premier plan, le socket peut être
+  /// en cours de reconnexion : sans lui, l'appel partirait dans le vide).
+  Future<bool> _waitRealtime() async {
+    final end = DateTime.now().add(const Duration(seconds: 3));
+    while (!s.rt.connected && DateTime.now().isBefore(end)) {
+      await Future.delayed(const Duration(milliseconds: 150));
+    }
+    return s.rt.connected;
+  }
+
+  void _startConnectTimeout() {
+    _connectTimeout?.cancel();
+    _connectTimeout = Timer(const Duration(seconds: 20), () {
+      if (state != CallState.active) hangup(reason: 'Connexion impossible : relais d\'appels injoignable.');
+    });
+  }
+
   /// Appeler quelqu'un.
   Future<void> call(User u) async {
     if (state != CallState.idle) return;
@@ -128,12 +215,24 @@ class Calls extends ChangeNotifier {
     startedAt = null;
     notifyListeners();
     try {
-      await _setupPeer();
+      unawaited(_ice()); // précharge les serveurs ICE pendant l'affichage de l'écran
+      final pc = await _peer();
+      if (!await _openMic(pc)) {
+        _end('Autorisez le micro pour appeler.');
+        return;
+      }
       if (state != CallState.outgoing) return; // raccroché pendant la préparation
-      final offer = await _pc!.createOffer({'offerToReceiveAudio': true});
-      await _pc!.setLocalDescription(offer);
+      final offer = await pc.createOffer({'offerToReceiveAudio': true});
+      await pc.setLocalDescription(offer);
       if (state != CallState.outgoing) return;
-      _signal(u.id, {'kind': 'offer', 'sdp': offer.sdp, 'name': s.me?.displayName ?? ''});
+      if (!await _waitRealtime()) {
+        _end('Pas de connexion au service d\'appels. Réessayez.');
+        return;
+      }
+      if (!_signal(u.id, {'kind': 'offer', 'sdp': offer.sdp, 'name': s.me?.displayName ?? ''})) {
+        _end('Pas de connexion au service d\'appels.');
+        return;
+      }
       _ringTimeout?.cancel();
       _ringTimeout = Timer(const Duration(seconds: 45), () {
         if (state == CallState.outgoing) hangup(reason: 'Pas de réponse.');
@@ -152,18 +251,26 @@ class Calls extends ChangeNotifier {
     status = 'Connexion…';
     notifyListeners();
     try {
-      await _setupPeer();
-      await _pc!.setRemoteDescription(RTCSessionDescription(offer['sdp'] as String, 'offer'));
+      final pc = await _peer(); // déjà préparée pendant la sonnerie
+      if (!await _openMic(pc)) {
+        hangup(reason: 'Autorisez le micro pour décrocher.');
+        return;
+      }
+      await pc.setRemoteDescription(RTCSessionDescription(offer['sdp'] as String, 'offer'));
       _remoteSet = true;
       await _flushEarly();
-      final answer = await _pc!.createAnswer({'offerToReceiveAudio': true});
-      await _pc!.setLocalDescription(answer);
+      final answer = await pc.createAnswer({'offerToReceiveAudio': true});
+      await pc.setLocalDescription(answer);
       final p = peer;
       if (p == null) return;
-      _signal(p.id, {'kind': 'answer', 'sdp': answer.sdp});
+      if (!_signal(p.id, {'kind': 'answer', 'sdp': answer.sdp})) {
+        hangup(reason: 'Pas de connexion au service d\'appels.');
+        return;
+      }
       _ringTimeout?.cancel();
       _ringTimeout = null;
       status = 'Connexion…';
+      _startConnectTimeout();
     } catch (_) {
       hangup(reason: 'Micro indisponible.');
       return;
@@ -223,14 +330,20 @@ class Calls extends ChangeNotifier {
             }
           });
           notifyListeners();
+          // Pendant la sonnerie : on prépare la connexion et on demande le micro pour que
+          // « Décrocher » soit quasi instantané.
+          unawaited(_peer().then((_) {}, onError: (_) {}));
+          unawaited(_ensureMic());
         case 'answer':
-          if (peer?.id != from || _pc == null) return;
+          final pc = _pc;
+          if (peer?.id != from || pc == null) return;
           _ringTimeout?.cancel();
           _ringTimeout = null;
-          await _pc!.setRemoteDescription(RTCSessionDescription(p['sdp'] as String, 'answer'));
+          await pc.setRemoteDescription(RTCSessionDescription(p['sdp'] as String, 'answer'));
           _remoteSet = true;
           await _flushEarly();
           status = 'Connexion…';
+          _startConnectTimeout();
           notifyListeners();
         case 'ice':
           // Un candidat arrive souvent avant la réponse (ou avant l'offre) : on le met de côté.
@@ -253,14 +366,16 @@ class Calls extends ChangeNotifier {
       }
     } catch (_) {
       // Une signalisation abîmée ne doit pas laisser l'application plantée sur un appel fantôme.
-      if (kind != 'ice' && peer?.id == from) _end('Appel interrompu.');
+      if (kind != 'ice' && kind != 'offer' && peer?.id == from) _end('Appel interrompu.');
     }
   }
 
   void _end(String reason) {
     _ringTimeout?.cancel();
     _ringTimeout = null;
-    unawaited(_closePeer());
+    _connectTimeout?.cancel();
+    _connectTimeout = null;
+    unawaited(_reset());
     _early.clear();
     _pendingOffer = null;
     state = CallState.idle;

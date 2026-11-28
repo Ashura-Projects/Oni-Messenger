@@ -8,6 +8,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 import '../config.dart';
 import '../models.dart';
 import '../services/e2e.dart';
+import '../services/notify.dart';
 import 'session.dart';
 
 /// Message écrit mais pas encore accepté par le serveur : gardé sur le téléphone et renvoyé
@@ -294,6 +295,7 @@ class ChatsStore extends ChangeNotifier {
 
   Future<void> openChat(String id) async {
     openChatId = id;
+    unawaited(Notify.cancel(id));
     final r = await s.api.get('/api/chats/$id/messages?limit=80');
     final list = <Message>[];
     for (final e in r['messages'] as List) {
@@ -432,6 +434,16 @@ class ChatsStore extends ChangeNotifier {
     return typing.entries.any((e) => e.key.startsWith('$chatId:') && now.difference(e.value).inSeconds < 4);
   }
 
+  /// Texte court affiché dans la notification (le contenu déchiffré, jamais le corps chiffré).
+  String _previewOf(Message m) {
+    if (m.kind == 'image') return '📷 Photo';
+    if (m.kind == 'voice') return '🎤 Message vocal';
+    if (m.unreadable) return '🔒 Message chiffré';
+    final t = m.text.trim();
+    if (t.isEmpty) return 'Nouveau message';
+    return t.length > 120 ? '${t.substring(0, 120)}…' : t;
+  }
+
   Future<void> _onEvent(Map<String, dynamic> ev) async {
     switch (ev['type']) {
       case 'message.new':
@@ -449,6 +461,24 @@ class ChatsStore extends ChangeNotifier {
           if (m.senderId != s.me?.id && openChatId != m.chatId) c.unread++;
           chats.remove(c);
           chats.insert(0, c);
+        }
+        // Notification du téléphone : uniquement pour les messages des autres, et si la
+        // discussion n'est pas déjà ouverte sous les yeux de l'utilisateur.
+        if (m.senderId != s.me?.id && openChatId != m.chatId) {
+          var name = '';
+          for (final u in c?.members ?? const <User>[]) {
+            if (u.id == m.senderId) {
+              name = u.displayName.isNotEmpty ? u.displayName : u.username;
+              break;
+            }
+          }
+          unawaited(
+            Notify.message(
+              chatId: m.chatId,
+              title: c == null ? 'Nouveau message' : (c.isGroup ? '${c.title} · $name' : c.title),
+              body: _previewOf(m),
+            ),
+          );
         }
         typing.remove('${m.chatId}:${m.senderId}');
         if (openChatId == m.chatId && m.senderId != s.me?.id) unawaited(markRead(m.chatId));

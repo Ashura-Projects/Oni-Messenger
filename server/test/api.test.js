@@ -115,8 +115,10 @@ test('médias et appels (identifiants TURN)', async () => {
   const get = await app.inject({ method: 'GET', url });
   assert.equal(get.body, 'JPEGDATA');
   const t = turnCredentials(a.user.id);
-  assert.equal(t.iceServers.length, 2);
-  assert.ok(t.iceServers[1].credential);
+  assert.ok(t.iceServers.length >= 2, 'STUN et TURN proposés');
+  const turn = t.iceServers.find((s) => String(s.urls).includes('turn:'));
+  assert.ok(turn && turn.credential, 'le relais TURN a des identifiants');
+  assert.ok(t.iceServers.some((s) => String(s.urls).includes('stun:')));
 });
 
 test('version de l\'application (mise à jour depuis le VPS)', async () => {

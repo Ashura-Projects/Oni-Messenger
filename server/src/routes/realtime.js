@@ -1,4 +1,6 @@
 import { createHmac } from 'node:crypto';
+import dgram from 'node:dgram';
+import net from 'node:net';
 import { config } from '../config.js';
 import { verifyToken } from '../auth.js';
 import { member } from './chats.js';
@@ -12,16 +14,70 @@ export function turnCredentials(userId) {
   const credential = createHmac('sha1', config.turnSecret).update(username).digest('base64');
   return {
     iceServers: [
+      // STUN public : suffit quand les deux téléphones peuvent se joindre directement
+      // (même réseau, box ouverte). Ne dépend pas de notre serveur.
+      { urls: ['stun:stun.l.google.com:19302', 'stun:stun1.l.google.com:19302'] },
       { urls: [`stun:${config.turnHost}:3478`] },
-      { urls: [`turn:${config.turnHost}:3478?transport=udp`, `turn:${config.turnHost}:3478?transport=tcp`], username, credential },
+      {
+        urls: [`turn:${config.turnHost}:3478?transport=udp`, `turn:${config.turnHost}:3478?transport=tcp`],
+        username,
+        credential,
+      },
     ],
   };
+}
+
+// Le relais d'appels répond-il sur la machine ? (diagnostic public, aucune donnée sensible)
+async function turnStatus() {
+  const tcp = await new Promise((resolve) => {
+    const sock = net.connect({ host: '127.0.0.1', port: 3478 });
+    const timer = setTimeout(() => {
+      sock.destroy();
+      resolve('timeout');
+    }, 1500);
+    sock.on('connect', () => {
+      clearTimeout(timer);
+      sock.destroy();
+      resolve('open');
+    });
+    sock.on('error', (err) => {
+      clearTimeout(timer);
+      resolve(err.code || 'error');
+    });
+  });
+  const udp = await new Promise((resolve) => {
+    const sock = dgram.createSocket('udp4');
+    const tx = Buffer.alloc(12);
+    for (let i = 0; i < 12; i++) tx[i] = Math.floor(Math.random() * 256);
+    const packet = Buffer.concat([Buffer.from([0x00, 0x01, 0x00, 0x00]), Buffer.from([0x21, 0x12, 0xa4, 0x42]), tx]);
+    const timer = setTimeout(() => {
+      sock.close();
+      resolve('timeout');
+    }, 1500);
+    sock.on('message', () => {
+      clearTimeout(timer);
+      sock.close();
+      resolve('open');
+    });
+    sock.on('error', () => {
+      clearTimeout(timer);
+      try {
+        sock.close();
+      } catch {
+        /* déjà fermé */
+      }
+      resolve('error');
+    });
+    sock.send(packet, 3478, '127.0.0.1');
+  });
+  return { turnHost: config.turnHost, port: 3478, tcp, udp, relayPorts: '49152-49200/udp' };
 }
 
 export default async function realtime(app) {
   const db = app.db;
 
   app.get('/api/turn', async (req) => turnCredentials(req.userId));
+  app.get('/api/health/turn', { config: { public: true } }, async () => turnStatus());
 
   app.get('/ws', { websocket: true, config: { public: true } }, (socket, req) => {
     const uid = verifyToken(String(req.query.token || ''));

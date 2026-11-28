@@ -124,4 +124,16 @@ for i in $(seq 1 30); do
 done
 curl -fsS http://127.0.0.1:3000/health
 echo
+
+# 9. Diagnostic du relais d'appels : sans coturn sur 3478, les appels ne passent pas sur les
+#    réseaux mobiles (qui exigent un relais) ; on retente une fois et on laisse une trace.
+if ! ss -lntu 2>/dev/null | grep -q ':3478 '; then
+  echo "coturn n'écoute pas sur 3478 : redémarrage" >&2
+  journalctl -u coturn -n 20 --no-pager >&2 || true
+  systemctl restart coturn || true
+  sleep 3
+fi
+systemctl is-active coturn || true
+ss -lntu 2>/dev/null | grep -E ':(3478) ' >&2 || echo "ATTENTION : coturn ne répond pas sur 3478/tcp+udp (pare-feu IONOS ?)" >&2
+
 echo "Oni-Messenger en ligne : https://$DOMAIN"
