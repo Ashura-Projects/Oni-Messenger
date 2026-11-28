@@ -68,15 +68,22 @@ class E2E {
 
   /// Chiffre `content` (JSON) pour ces destinataires : {id utilisateur: clé publique}.
   Future<String> seal(Map<String, dynamic> content, Map<String, String> recipients) async {
+    if (_pair == null) throw StateError('Clés de chiffrement indisponibles : reconnectez-vous.');
     final msgKey = await _aes.newSecretKey();
     final box = await _aes.encrypt(utf8.encode(jsonEncode(content)), secretKey: msgKey);
     final raw = await msgKey.extractBytes();
     final keys = <String, String>{};
     for (final e in recipients.entries) {
       if (e.value.isEmpty) continue;
-      final wk = await _wrapKey(e.value);
-      keys[e.key] = _pack(await _aes.encrypt(raw, secretKey: wk));
+      try {
+        final wk = await _wrapKey(e.value);
+        keys[e.key] = _pack(await _aes.encrypt(raw, secretKey: wk));
+      } catch (_) {
+        // Clé publique inutilisable (ancien appareil, valeur abîmée) : on n'empêche pas l'envoi
+        // du message pour les autres destinataires.
+      }
     }
+    if (keys.isEmpty) throw StateError('Aucune clé de destinataire valable : reconnectez-vous.');
     return jsonEncode({'v': 1, 'c': _pack(box), 'k': keys});
   }
 

@@ -4,6 +4,7 @@ import 'dart:typed_data';
 import 'package:flutter/foundation.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
+import '../config.dart';
 import '../models.dart';
 import 'session.dart';
 
@@ -148,6 +149,32 @@ class ChatsStore extends ChangeNotifier {
     notifyListeners();
   }
 
+  /// Enregistre un message envoyé par ce téléphone : il apparaît tout de suite, même si l'événement
+  /// temps réel arrive en retard (ou se perd lors d'une coupure réseau).
+  void _showSent(Chat c, Object? raw, {String text = '', String? mediaKey}) {
+    if (raw is! Map<String, dynamic>) return;
+    final m = Message.fromJson(raw);
+    m.text = m.e2e ? text : m.body;
+    m.mediaKey = mediaKey;
+    final list = messages[c.id];
+    if (list != null && !list.any((x) => x.id == m.id)) list.add(m);
+    c.lastMessage = {'id': m.id, 'kind': m.kind, 'body': m.body, 'e2e': m.e2e, 'sender_id': m.senderId};
+    c.unread = 0;
+    final i = chats.indexWhere((x) => x.id == c.id);
+    if (i > 0) chats.removeAt(i);
+    if (i != 0) chats.insert(0, c);
+    notifyListeners();
+  }
+
+  /// Le réglage « messages éphémères » est enregistré sur le téléphone : une valeur laissée par une
+  /// ancienne version ne doit pas bloquer l'envoi (le serveur refuse les durées qu'il ne connaît pas).
+  Future<int> _checkedEphemeral(String chatId) async {
+    final v = await ephemeralFor(chatId);
+    if (kEphemeralChoices.any((e) => e.$1 == v)) return v;
+    await setEphemeral(chatId, -1);
+    return -1;
+  }
+
   // --- Messages éphémères : réglage par discussion (-1 = désactivé, 0 = après lecture, sinon secondes) ---
   final Map<String, int> _ephemeral = {};
 
@@ -166,7 +193,7 @@ class ChatsStore extends ChangeNotifier {
 
   /// Envoie un message (texte, photo ou vocal). Les fichiers sont chiffrés avant l'envoi si la discussion l'est.
   Future<void> send(Chat c, {String text = '', Uint8List? file, String kind = 'text', String mime = ''}) async {
-    final eph = await ephemeralFor(c.id);
+    final eph = await _checkedEphemeral(c.id);
     String mediaPath = '';
     String? mk;
     if (file != null) {
@@ -180,12 +207,24 @@ class ChatsStore extends ChangeNotifier {
     }
     String body = text;
     if (c.encrypted) {
-      final fresh = await refreshChat(c.id);
-      final recipients = {for (final m in fresh.members) m.id: m.publicKey};
+      final recipients = <String, String>{
+        for (final m in c.members)
+          if (m.publicKey.isNotEmpty) m.id: m.publicKey,
+      };
       recipients[s.me!.id] = s.e2e.publicKeyB64;
+      // Les clés publiques changent (nouvel appareil, nouveau membre) : on prend la dernière version
+      // quand le serveur répond, sinon on garde celles que l'on connaît (mieux vaut envoyer).
+      try {
+        final fresh = await refreshChat(c.id);
+        for (final m in fresh.members) {
+          if (m.publicKey.isNotEmpty) recipients[m.id] = m.publicKey;
+        }
+      } catch (_) {
+        /* hors ligne : le message part avec les clés déjà connues */
+      }
       body = await s.e2e.seal({'t': text, if (mk != null) 'mk': mk}, recipients);
     }
-    await s.api.post('/api/chats/${c.id}/messages', {
+    final r = await s.api.post('/api/chats/${c.id}/messages', {
       'kind': kind,
       'body': body,
       'mediaUrl': mediaPath,
@@ -193,6 +232,7 @@ class ChatsStore extends ChangeNotifier {
       'ephemeral': eph < 0 ? 'none' : (eph == 0 ? 'after_read' : 'timer'),
       'ttlSeconds': eph > 0 ? eph : 0,
     });
+    _showSent(c, r['message'], text: text, mediaKey: mk);
   }
 
   Future<void> deleteMessage(Message m) async {
@@ -237,7 +277,7 @@ class ChatsStore extends ChangeNotifier {
         typing['${ev['chatId']}:${ev['userId']}'] = DateTime.now();
         notifyListeners();
       case 'chat.updated':
-        unawaited(refreshChat(ev['chatId'] as String).catchError((_) => chats.first));
+        unawaited(refreshChat(ev['chatId'] as String).catchError((_) => Chat(id: ev['chatId'] as String, kind: 'group', title: '')));
       case 'contact.added':
         notifyListeners();
     }

@@ -59,16 +59,24 @@ class _ChatScreenState extends State<ChatScreen> {
   Future<void> _sendText() async {
     final t = _text.text.trim();
     final c = _chat;
-    if (t.isEmpty || c == null) return;
+    if (t.isEmpty || c == null || _sending) return;
     _text.clear();
     setState(() => _sending = true);
-    await guard(context, () => _store.send(c, text: t));
-    if (mounted) setState(() => _sending = false);
+    final ok = await guard(context, () => _store.send(c, text: t));
+    if (!mounted) return;
+    setState(() {
+      _sending = false;
+      // Envoi refusé : on remet le texte dans le champ pour ne pas le perdre.
+      if (!ok && _text.text.isEmpty) {
+        _text.text = t;
+        _text.selection = TextSelection.collapsed(offset: t.length);
+      }
+    });
   }
 
   Future<void> _sendPhoto() async {
     final c = _chat;
-    if (c == null) return;
+    if (c == null || _sending) return;
     final bytes = await askPhoto(context);
     if (bytes == null || !mounted) return;
     setState(() => _sending = true);
@@ -78,7 +86,7 @@ class _ChatScreenState extends State<ChatScreen> {
 
   Future<void> _toggleRecord() async {
     final c = _chat;
-    if (c == null) return;
+    if (c == null || _sending) return;
     if (!_recording) {
       if (!await _rec.hasPermission()) {
         if (mounted) toast(context, 'Autorisez le micro pour envoyer un vocal.');
