@@ -81,6 +81,11 @@ WantedBy=multi-user.target
 UNIT
 
 # 6. Relais d'appels (coturn)
+# Chez IONOS Cloud, l'IP publique est NATée vers une IP privée : coturn doit connaître les deux,
+# sinon il annonce une adresse de relais injoignable et les appels ne passent jamais.
+PRIV_IP="$(ip -4 route get 1.1.1.1 2>/dev/null | awk '{for (i=1;i<=NF;i++) if ($i=="src") print $(i+1)}' | head -1)"
+EXTERNAL_IP="external-ip=$IP"
+if [ -n "$PRIV_IP" ] && [ "$PRIV_IP" != "$IP" ]; then EXTERNAL_IP="external-ip=$IP/$PRIV_IP"; fi
 cat > /etc/turnserver.conf <<TURN
 listening-port=3478
 min-port=49152
@@ -88,7 +93,7 @@ max-port=49200
 use-auth-secret
 static-auth-secret=$TURN_SECRET
 realm=$DOMAIN
-external-ip=$IP
+$EXTERNAL_IP
 fingerprint
 no-cli
 no-tls

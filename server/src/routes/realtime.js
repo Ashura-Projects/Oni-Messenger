@@ -1,6 +1,7 @@
 import { createHmac } from 'node:crypto';
 import dgram from 'node:dgram';
 import net from 'node:net';
+import os from 'node:os';
 import { config } from '../config.js';
 import { verifyToken } from '../auth.js';
 import { member } from './chats.js';
@@ -28,9 +29,9 @@ export function turnCredentials(userId) {
 }
 
 // Le relais d'appels répond-il sur la machine ? (diagnostic public, aucune donnée sensible)
-async function turnStatus() {
-  const tcp = await new Promise((resolve) => {
-    const sock = net.connect({ host: '127.0.0.1', port: 3478 });
+async function probeTcp(host, port = 3478) {
+  return new Promise((resolve) => {
+    const sock = net.connect({ host, port });
     const timer = setTimeout(() => {
       sock.destroy();
       resolve('timeout');
@@ -45,7 +46,10 @@ async function turnStatus() {
       resolve(err.code || 'error');
     });
   });
-  const udp = await new Promise((resolve) => {
+}
+
+async function probeUdp(host, port = 3478) {
+  return new Promise((resolve) => {
     const sock = dgram.createSocket('udp4');
     const tx = Buffer.alloc(12);
     for (let i = 0; i < 12; i++) tx[i] = Math.floor(Math.random() * 256);
@@ -68,9 +72,31 @@ async function turnStatus() {
       }
       resolve('error');
     });
-    sock.send(packet, 3478, '127.0.0.1');
+    sock.send(packet, port, host);
   });
-  return { turnHost: config.turnHost, port: 3478, tcp, udp, relayPorts: '49152-49200/udp' };
+}
+
+async function turnStatus() {
+  // Adresses de la machine : distingue une IP publique posée sur la carte (IONOS dédié) d'une IP
+  // publique NATée vers une IP privée (IONOS Cloud) — dans ce cas coturn doit connaître les deux.
+  const addresses = [];
+  for (const [name, list] of Object.entries(os.networkInterfaces())) {
+    for (const a of list || []) if (!a.internal) addresses.push(`${name}=${a.address}`);
+  }
+  const [loopTcp, loopUdp, pubTcp, pubUdp] = await Promise.all([
+    probeTcp('127.0.0.1'),
+    probeUdp('127.0.0.1'),
+    probeTcp(config.turnHost),
+    probeUdp(config.turnHost),
+  ]);
+  return {
+    turnHost: config.turnHost,
+    port: 3478,
+    loopback: { tcp: loopTcp, udp: loopUdp },
+    depuisLeServeur: { tcp: pubTcp, udp: pubUdp },
+    adresses: addresses.slice(0, 6),
+    relayPorts: '49152-49200/udp',
+  };
 }
 
 export default async function realtime(app) {
