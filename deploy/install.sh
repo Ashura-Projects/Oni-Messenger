@@ -4,7 +4,7 @@ set -euo pipefail
 IP="${1:?ip}"
 DOMAIN="$(echo "$IP" | tr . -).sslip.io"
 ROOT=/opt/oni
-mkdir -p "$ROOT/data/media" "$ROOT/data/postgres"
+mkdir -p "$ROOT/data/media" "$ROOT/data/postgres" "$ROOT/data/apk"
 export DEBIAN_FRONTEND=noninteractive
 
 # 1. Docker
@@ -27,6 +27,16 @@ fi
 sed -i '/^PUBLIC_IP=/d;/^DOMAIN=/d' "$ROOT/.env"
 echo "PUBLIC_IP=$IP" >> "$ROOT/.env"
 echo "DOMAIN=$DOMAIN" >> "$ROOT/.env"
+
+# 2b. Clé de signature de l'application (une seule fois) : chaque mise à jour doit être signée par la même clé
+if [ ! -f "$ROOT/keystore.jks" ]; then
+  command -v keytool >/dev/null 2>&1 || apt-get install -y -q openjdk-17-jre-headless
+  umask 077
+  openssl rand -hex 20 > "$ROOT/keystore.pass"
+  keytool -genkeypair -keystore "$ROOT/keystore.jks" -alias oni -keyalg RSA -keysize 2048 -validity 20000 \
+    -storepass "$(cat "$ROOT/keystore.pass")" -keypass "$(cat "$ROOT/keystore.pass")" \
+    -dname "CN=Oni-Messenger, O=Ashura" >/dev/null
+fi
 
 # 3. Caddy (HTTPS automatique) devant l'API
 if ! command -v caddy >/dev/null 2>&1; then

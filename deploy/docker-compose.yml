@@ -22,8 +22,10 @@ services:
       TURN_HOST: ${PUBLIC_IP}
       PUBLIC_URL: https://${DOMAIN}
       MEDIA_DIR: /data/media
+      APK_DIR: /data/apk
     volumes:
       - /opt/oni/data/media:/data/media
+      - /opt/oni/data/apk:/data/apk
     ports:
       - "127.0.0.1:3000:3000"
 

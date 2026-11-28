@@ -4,6 +4,7 @@ export const config = {
   databaseUrl: process.env.DATABASE_URL || 'postgres://oni@localhost:5432/oni',
   jwtSecret: process.env.JWT_SECRET || 'dev-secret-a-changer',
   mediaDir: process.env.MEDIA_DIR || './data/media',
+  apkDir: process.env.APK_DIR || './data/apk',
   publicUrl: process.env.PUBLIC_URL || 'http://localhost:3000',
   turnSecret: process.env.TURN_SECRET || 'dev-turn',
   turnHost: process.env.TURN_HOST || 'localhost',

@@ -28,7 +28,7 @@ export function verifyToken(token) {
 export function requireAuth(app) {
   app.decorateRequest('userId', null);
   app.addHook('onRequest', async (req, reply) => {
-    if (req.routeOptions.config?.public || req.url.startsWith('/media/')) return;
+    if (req.routeOptions.config?.public || req.url.startsWith('/media/') || req.url.startsWith('/apk/')) return;
     const h = req.headers.authorization || '';
     const token = h.startsWith('Bearer ') ? h.slice(7) : req.query?.token;
     const uid = token ? verifyToken(token) : null;

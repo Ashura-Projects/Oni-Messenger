@@ -1,0 +1,63 @@
+name: Application (tests, APK et mise à jour)
+
+on:
+  push:
+    branches: [main]
+    paths: ["app/**", ".github/workflows/app.yml"]
+  workflow_dispatch:
+
+jobs:
+  apk:
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    env:
+      HOST: ${{ secrets.VPS_HOST }}
+      USER: ${{ secrets.VPS_USER }}
+      SSHPASS: ${{ secrets.VPS_PASSWORD }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 17
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version: 3.50.1
+          channel: stable
+          cache: true
+      - name: Tests
+        working-directory: app
+        run: |
+          flutter pub get
+          flutter analyze --no-fatal-infos
+          flutter test
+      - name: Clé de signature (gardée sur le VPS)
+        run: |
+          sudo apt-get install -y -q sshpass >/dev/null
+          OPTS="-o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o ConnectTimeout=20"
+          sshpass -e scp $OPTS "$USER@$HOST:/opt/oni/keystore.jks" "$RUNNER_TEMP/oni.jks"
+          echo "ONI_KEY_PASS=$(sshpass -e ssh $OPTS "$USER@$HOST" cat /opt/oni/keystore.pass)" >> "$GITHUB_ENV"
+          echo "ONI_KEYSTORE=$RUNNER_TEMP/oni.jks" >> "$GITHUB_ENV"
+      - name: Construction de l'APK
+        working-directory: app
+        run: |
+          CODE=$((100 + ${{ github.run_number }}))
+          echo "CODE=$CODE" >> "$GITHUB_ENV"
+          echo "NAME=1.0.${{ github.run_number }}" >> "$GITHUB_ENV"
+          flutter build apk --release --build-number=$CODE --build-name=1.0.${{ github.run_number }}
+          cp build/app/outputs/flutter-apk/app-release.apk "$RUNNER_TEMP/oni-messenger.apk"
+      - name: Mise en ligne sur le VPS (l'application propose la mise à jour)
+        run: |
+          OPTS="-o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o ConnectTimeout=20"
+          NOTES=$(git log -1 --format=%s | head -c 300 | sed 's/"/\\"/g')
+          printf '{"versionCode": %s, "versionName": "%s", "notes": "%s", "url": "/apk/oni-%s.apk"}\n' "$CODE" "$NAME" "$NOTES" "$CODE" > "$RUNNER_TEMP/latest.json"
+          sshpass -e scp $OPTS "$RUNNER_TEMP/oni-messenger.apk" "$USER@$HOST:/opt/oni/data/apk/oni-$CODE.apk"
+          sshpass -e scp $OPTS "$RUNNER_TEMP/latest.json" "$USER@$HOST:/opt/oni/data/apk/latest.json"
+          sshpass -e ssh $OPTS "$USER@$HOST" "cp /opt/oni/data/apk/oni-$CODE.apk /opt/oni/data/apk/oni-messenger.apk; ls -t /opt/oni/data/apk/oni-[0-9]*.apk | tail -n +4 | xargs -r rm"
+      - name: Copie sur GitHub (release « apk »)
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release view apk >/dev/null 2>&1 || gh release create apk --prerelease --title "Oni-Messenger (dernière version)" --notes "APK de la branche main"
+          gh release upload apk "$RUNNER_TEMP/oni-messenger.apk" --clobber

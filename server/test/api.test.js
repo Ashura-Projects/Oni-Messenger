@@ -118,3 +118,14 @@ test('médias et appels (identifiants TURN)', async () => {
   assert.equal(t.iceServers.length, 2);
   assert.ok(t.iceServers[1].credential);
 });
+
+test('version de l\'application (mise à jour depuis le VPS)', async () => {
+  const { writeFile, mkdir } = await import('node:fs/promises');
+  const { config } = await import('../src/config.js');
+  await mkdir(config.apkDir, { recursive: true });
+  await writeFile(`${config.apkDir}/latest.json`, JSON.stringify({ versionCode: 7, versionName: '1.0.7', url: '/apk/oni-7.apk' }));
+  await writeFile(`${config.apkDir}/oni-7.apk`, 'APK');
+  const r = await app.inject({ method: 'GET', url: '/api/app/version' });
+  assert.equal(r.json().versionCode, 7);
+  assert.equal((await app.inject({ method: 'GET', url: '/apk/oni-7.apk' })).body, 'APK', 'téléchargement sans connexion');
+});
