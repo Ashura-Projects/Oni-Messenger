@@ -154,6 +154,7 @@ class _ChatScreenState extends State<ChatScreen> {
     final me = context.read<Session>().me!;
     final c = store.chat(widget.chatId);
     final list = store.messages[widget.chatId] ?? [];
+    final pending = store.pendingFor(widget.chatId);
     final reads = store.reads[widget.chatId] ?? {};
     if (c == null) return const Scaffold(body: Center(child: CircularProgressIndicator(color: kRed)));
     final other = c.otherUser;
@@ -211,9 +212,13 @@ class _ChatScreenState extends State<ChatScreen> {
             controller: _scroll,
             reverse: true,
             padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
-            itemCount: list.length,
+            itemCount: list.length + pending.length,
             itemBuilder: (ctx, i) {
-              final m = list[list.length - 1 - i];
+              if (i < pending.length) {
+                final p = pending[pending.length - 1 - i];
+                return _PendingBubble(p: p, onDiscard: () => store.discardPending(p));
+              }
+              final m = list[list.length - 1 - (i - pending.length)];
               final mine = m.senderId == me.id;
               final sender = c.members.where((u) => u.id == m.senderId).firstOrNull;
               final readByAll = mine && reads.entries.where((e) => e.key != me.id).every((e) => e.value >= m.id);
@@ -273,6 +278,75 @@ class _ChatScreenState extends State<ChatScreen> {
                         style: IconButton.styleFrom(backgroundColor: kRed),
                       ),
               ]),
+      ),
+    );
+  }
+}
+
+/// Message écrit mais pas encore parti : affiché tout de suite, renvoyé automatiquement.
+class _PendingBubble extends StatelessWidget {
+  final PendingMessage p;
+  final VoidCallback onDiscard;
+  const _PendingBubble({required this.p, required this.onDiscard});
+
+  @override
+  Widget build(BuildContext context) {
+    return Align(
+      alignment: Alignment.centerRight,
+      child: GestureDetector(
+        onLongPress: () async {
+          final ok = await showDialog<bool>(
+            context: context,
+            builder: (c) => AlertDialog(
+              title: const Text('Supprimer ce message ?'),
+              content: Text(p.tries == 0
+                  ? 'Il est encore en attente d\'envoi.'
+                  : 'Il n\'a pas pu être envoyé :\n${p.lastError}'),
+              actions: [
+                TextButton(onPressed: () => Navigator.pop(c, false), child: const Text('Garder')),
+                TextButton(onPressed: () => Navigator.pop(c, true), child: const Text('Supprimer', style: TextStyle(color: kRed))),
+              ],
+            ),
+          );
+          if (ok == true) onDiscard();
+        },
+        child: Container(
+          margin: const EdgeInsets.symmetric(vertical: 3),
+          padding: const EdgeInsets.fromLTRB(12, 8, 12, 6),
+          constraints: BoxConstraints(maxWidth: MediaQuery.of(context).size.width * 0.78),
+          decoration: BoxDecoration(
+            color: kRed.withValues(alpha: 0.45),
+            borderRadius: const BorderRadius.only(
+              topLeft: Radius.circular(16),
+              topRight: Radius.circular(16),
+              bottomLeft: Radius.circular(16),
+              bottomRight: Radius.circular(4),
+            ),
+            border: Border.all(color: kRed.withValues(alpha: 0.9)),
+          ),
+          child: Column(crossAxisAlignment: CrossAxisAlignment.start, mainAxisSize: MainAxisSize.min, children: [
+            Text(p.text, style: const TextStyle(fontSize: 15.5)),
+            const SizedBox(height: 3),
+            Row(mainAxisSize: MainAxisSize.min, children: [
+              const Icon(Icons.schedule, size: 12, color: Colors.white70),
+              const SizedBox(width: 4),
+              Text(
+                p.tries == 0 ? 'en attente' : 'en attente · ${p.tries} essai${p.tries > 1 ? 's' : ''}',
+                style: const TextStyle(fontSize: 11, color: Colors.white70),
+              ),
+            ]),
+            if (p.lastError.isNotEmpty)
+              Padding(
+                padding: const EdgeInsets.only(top: 2),
+                child: Text(
+                  p.lastError.length > 90 ? '${p.lastError.substring(0, 90)}…' : p.lastError,
+                  maxLines: 2,
+                  overflow: TextOverflow.ellipsis,
+                  style: const TextStyle(fontSize: 11, color: Colors.white70, fontStyle: FontStyle.italic),
+                ),
+              ),
+          ]),
+        ),
       ),
     );
   }

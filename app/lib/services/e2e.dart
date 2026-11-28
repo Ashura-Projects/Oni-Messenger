@@ -3,6 +3,7 @@ import 'dart:math';
 import 'dart:typed_data';
 
 import 'package:cryptography/cryptography.dart';
+import 'package:cryptography/dart.dart' as dartc;
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 
 /// Chiffrement de bout en bout. Chaque appareil a une paire de clés X25519 (la clé privée ne quitte jamais le
@@ -11,9 +12,12 @@ import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 /// X25519 dérivé par HKDF. Le serveur ne voit que des données illisibles. Les médias (photos, vocaux) sont
 /// chiffrés de la même façon avant l'envoi ; leur clé voyage dans le message chiffré.
 class E2E {
-  static final _x = X25519();
-  static final _aes = AesGcm.with256bits();
-  static final _hkdf = Hkdf(hmac: Hmac.sha256(), outputLength: 32);
+  // Implémentations Dart pures : elles ne passent ni par un isolate d'arrière-plan ni par un canal
+  // natif, donc le chiffrement se comporte exactement de la même façon sur tous les téléphones
+  // (et dans les tests). C'était la cause des « aucune clé de destinataire » sur Android.
+  static final _x = dartc.DartX25519();
+  static final _aes = dartc.DartAesGcm.with256bits();
+  static final _hkdf = dartc.DartHkdf(hmac: const dartc.DartHmac(dartc.DartSha256()), outputLength: 32);
   static const _store = FlutterSecureStorage();
 
   SimpleKeyPair? _pair;
@@ -25,6 +29,38 @@ class E2E {
     _pair = await _x.newKeyPairFromSeed(seed);
     publicKeyB64 = base64Encode((await _pair!.extractPublicKey()).bytes);
     _wrapCache.clear();
+  }
+
+  /// Une clé publique utilisable : 32 octets en base64 (clé X25519).
+  static bool isValidPublicKey(String b64) {
+    if (b64.isEmpty) return false;
+    try {
+      return base64Decode(b64).length == 32;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  /// Garantit une paire de clés utilisable : recharge celle du téléphone, ou la recrée si elle est
+  /// abîmée. Renvoie la clé publique en base64.
+  Future<String> ensure(String userId) async {
+    if (_pair != null && isValidPublicKey(publicKeyB64)) return publicKeyB64;
+    try {
+      await load(userId);
+      if (isValidPublicKey(publicKeyB64)) return publicKeyB64;
+    } catch (_) {
+      /* clé illisible : on en crée une neuve ci-dessous */
+    }
+    final seed = _randomBytes(32);
+    _pair = await _x.newKeyPairFromSeed(seed);
+    publicKeyB64 = base64Encode((await _pair!.extractPublicKey()).bytes);
+    _wrapCache.clear();
+    try {
+      await _store.write(key: 'e2e_$userId', value: base64Encode(seed));
+    } catch (_) {
+      /* on garde la paire en mémoire pour cette session */
+    }
+    return publicKeyB64;
   }
 
   /// Charge (ou crée) la paire de clés de cet appareil pour ce compte.
@@ -73,17 +109,21 @@ class E2E {
     final box = await _aes.encrypt(utf8.encode(jsonEncode(content)), secretKey: msgKey);
     final raw = await msgKey.extractBytes();
     final keys = <String, String>{};
+    String? failure;
     for (final e in recipients.entries) {
-      if (e.value.isEmpty) continue;
+      if (!isValidPublicKey(e.value)) continue;
       try {
         final wk = await _wrapKey(e.value);
         keys[e.key] = _pack(await _aes.encrypt(raw, secretKey: wk));
-      } catch (_) {
+      } catch (err) {
         // Clé publique inutilisable (ancien appareil, valeur abîmée) : on n'empêche pas l'envoi
         // du message pour les autres destinataires.
+        failure ??= err.toString().replaceFirst('Exception: ', '');
       }
     }
-    if (keys.isEmpty) throw StateError('Aucune clé de destinataire valable : reconnectez-vous.');
+    if (keys.isEmpty) {
+      throw StateError('Aucune clé de destinataire valable${failure == null ? '' : ' ($failure)'} : reconnectez-vous.');
+    }
     return jsonEncode({'v': 1, 'c': _pack(box), 'k': keys});
   }
 

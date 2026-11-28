@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:convert';
 import 'dart:typed_data';
 
 import 'package:flutter/foundation.dart';
@@ -6,7 +7,48 @@ import 'package:shared_preferences/shared_preferences.dart';
 
 import '../config.dart';
 import '../models.dart';
+import '../services/e2e.dart';
 import 'session.dart';
+
+/// Message écrit mais pas encore accepté par le serveur : gardé sur le téléphone et renvoyé
+/// automatiquement dès que l'envoi redevient possible.
+class PendingMessage {
+  final String localId;
+  final String chatId;
+  final String text;
+  final int ephemeral;
+  final DateTime createdAt;
+  int tries;
+  String lastError;
+
+  PendingMessage({
+    required this.localId,
+    required this.chatId,
+    required this.text,
+    required this.ephemeral,
+    required this.createdAt,
+    this.tries = 0,
+    this.lastError = '',
+  });
+
+  Map<String, dynamic> toJson() => {
+        'id': localId,
+        'chatId': chatId,
+        'text': text,
+        'eph': ephemeral,
+        'at': createdAt.toIso8601String(),
+        'tries': tries,
+      };
+
+  factory PendingMessage.fromJson(Map<String, dynamic> j) => PendingMessage(
+        localId: j['id'] as String,
+        chatId: j['chatId'] as String,
+        text: j['text'] as String? ?? '',
+        ephemeral: (j['eph'] as num?)?.toInt() ?? -1,
+        createdAt: DateTime.tryParse(j['at'] as String? ?? '') ?? DateTime.now(),
+        tries: (j['tries'] as num?)?.toInt() ?? 0,
+      );
+}
 
 /// Discussions et messages : liste, ouverture, envoi (chiffré si besoin), lecture, événements temps réel.
 class ChatsStore extends ChangeNotifier {
@@ -20,10 +62,153 @@ class ChatsStore extends ChangeNotifier {
   StreamSubscription? _sub;
   Timer? _tick;
 
+  /// Messages en attente d'envoi, par discussion (conservés sur le téléphone).
+  final Map<String, List<PendingMessage>> _outbox = {};
+  bool _outboxLoaded = false;
+  bool _flushing = false;
+  int _ticks = 0;
+
   ChatsStore(this.s) {
     _sub = s.rt.events.listen(_onEvent);
-    s.rt.onReconnect = () => load();
-    _tick = Timer.periodic(const Duration(seconds: 1), (_) => _expire());
+    s.rt.onReconnect = () async {
+      await load();
+      await _flushAll();
+    };
+    _tick = Timer.periodic(const Duration(seconds: 1), (_) {
+      _expire();
+      _ticks++;
+      if (_ticks % 20 == 0) unawaited(_flushAll());
+    });
+    unawaited(_loadOutbox());
+  }
+
+  /// Messages en attente d'envoi pour une discussion (le plus ancien d'abord).
+  List<PendingMessage> pendingFor(String chatId) => List.unmodifiable(_outbox[chatId] ?? const <PendingMessage>[]);
+
+  Future<void> _loadOutbox() async {
+    if (_outboxLoaded) return;
+    _outboxLoaded = true;
+    try {
+      final p = await SharedPreferences.getInstance();
+      final raw = p.getString('outbox_v1');
+      if (raw == null || raw.isEmpty) return;
+      final all = jsonDecode(raw) as Map<String, dynamic>;
+      for (final e in all.entries) {
+        final list = (e.value as List).map((x) => PendingMessage.fromJson(x as Map<String, dynamic>)).toList();
+        if (list.isNotEmpty) _outbox[e.key] = list;
+      }
+      if (_outbox.isNotEmpty) {
+        notifyListeners();
+        unawaited(_flushAll());
+      }
+    } catch (_) {
+      /* file d'attente illisible : on repart de zéro */
+    }
+  }
+
+  Future<void> _saveOutbox() async {
+    try {
+      final p = await SharedPreferences.getInstance();
+      await p.setString(
+        'outbox_v1',
+        jsonEncode({
+          for (final e in _outbox.entries)
+            if (e.value.isNotEmpty) e.key: e.value.map((x) => x.toJson()).toList(),
+        }),
+      );
+    } catch (_) {
+      /* stockage indisponible : la file reste en mémoire */
+    }
+  }
+
+  /// Abandonne un message en attente.
+  Future<void> discardPending(PendingMessage pm) async {
+    _outbox[pm.chatId]?.removeWhere((x) => x.localId == pm.localId);
+    if ((_outbox[pm.chatId] ?? const <PendingMessage>[]).isEmpty) _outbox.remove(pm.chatId);
+    await _saveOutbox();
+    notifyListeners();
+  }
+
+  Future<void> _flushAll() async {
+    if (_flushing) return;
+    _flushing = true;
+    try {
+      for (final id in List<String>.of(_outbox.keys)) {
+        final c = chat(id);
+        if (c != null) await _flushPending(c);
+      }
+    } finally {
+      _flushing = false;
+    }
+  }
+
+  Future<void> _flushPending(Chat c) async {
+    final list = _outbox[c.id];
+    if (list == null || list.isEmpty) return;
+    for (final pm in List<PendingMessage>.of(list)) {
+      if (!(_outbox[c.id]?.any((x) => x.localId == pm.localId) ?? false)) continue;
+      // On garde l'ordre : si un message échoue, les suivants attendent aussi.
+      if (!await _trySendPending(c, pm)) return;
+    }
+  }
+
+  Future<bool> _trySendPending(Chat c, PendingMessage pm) async {
+    try {
+      final body = c.encrypted ? await _sealText(c, pm.text) : pm.text;
+      final r = await s.api.post('/api/chats/${c.id}/messages', {
+        'kind': 'text',
+        'body': body,
+        'mediaUrl': '',
+        'e2e': c.encrypted,
+        'ephemeral': pm.ephemeral < 0 ? 'none' : (pm.ephemeral == 0 ? 'after_read' : 'timer'),
+        'ttlSeconds': pm.ephemeral > 0 ? pm.ephemeral : 0,
+      });
+      _outbox[c.id]?.removeWhere((x) => x.localId == pm.localId);
+      if ((_outbox[c.id] ?? const <PendingMessage>[]).isEmpty) _outbox.remove(c.id);
+      await _saveOutbox();
+      _showSent(c, r['message'], text: pm.text);
+      return true;
+    } catch (e) {
+      pm.tries++;
+      pm.lastError = e.toString().replaceFirst('Exception: ', '');
+      await _saveOutbox();
+      notifyListeners();
+      return false;
+    }
+  }
+
+  /// Chiffre un texte pour les membres de la discussion. La clé de cet appareil n'est jamais
+  /// remplacée par celle du serveur, et seules les clés réellement utilisables sont gardées.
+  Future<String> _sealText(Chat c, String text, {String? mk}) async {
+    final me = s.me!;
+    final recipients = <String, String>{};
+    for (final m in c.members) {
+      if (m.id != me.id && E2E.isValidPublicKey(m.publicKey)) recipients[m.id] = m.publicKey;
+    }
+    final myKey = await s.ensurePublicKey();
+    if (myKey.isNotEmpty) recipients[me.id] = myKey;
+    var members = c.members;
+    // Les clés publiques changent (nouvel appareil, nouveau membre) : on prend la dernière version
+    // quand le serveur répond, sinon on garde celles que l'on connaît.
+    try {
+      final fresh = await refreshChat(c.id);
+      members = fresh.members;
+      for (final m in fresh.members) {
+        if (m.id != me.id && E2E.isValidPublicKey(m.publicKey)) recipients[m.id] = m.publicKey;
+      }
+    } catch (_) {
+      /* hors ligne : on garde les clés déjà connues */
+    }
+    // Un destinataire sans clé (application pas encore à jour) ne pourrait pas lire le message :
+    // on préfère le garder en attente plutôt que de l'envoyer illisible pour lui.
+    final waiting = <String>[
+      for (final m in members)
+        if (m.id != me.id && !E2E.isValidPublicKey(m.publicKey)) (m.displayName.isEmpty ? m.username : m.displayName),
+    ];
+    if (waiting.isNotEmpty) {
+      throw StateError('En attente : clé de ${waiting.join(', ')} indisponible (application pas à jour).');
+    }
+    return s.e2e.seal({'t': text, if (mk != null) 'mk': mk}, recipients);
   }
 
   @override
@@ -119,6 +304,9 @@ class ChatsStore extends ChangeNotifier {
     messages[id] = list;
     reads[id] = (r['reads'] as Map<String, dynamic>).map((k, v) => MapEntry(k, (v as num).toInt()));
     await markRead(id);
+    await _loadOutbox();
+    final c = chat(id);
+    if (c != null) unawaited(_flushPending(c));
     notifyListeners();
   }
 
@@ -158,11 +346,13 @@ class ChatsStore extends ChangeNotifier {
     m.mediaKey = mediaKey;
     final list = messages[c.id];
     if (list != null && !list.any((x) => x.id == m.id)) list.add(m);
-    c.lastMessage = {'id': m.id, 'kind': m.kind, 'body': m.body, 'e2e': m.e2e, 'sender_id': m.senderId};
-    c.unread = 0;
-    final i = chats.indexWhere((x) => x.id == c.id);
+    // On met à jour la discussion telle qu'elle est en mémoire (elle vient peut-être d'être rafraîchie).
+    final target = chat(c.id) ?? c;
+    target.lastMessage = {'id': m.id, 'kind': m.kind, 'body': m.body, 'e2e': m.e2e, 'sender_id': m.senderId};
+    target.unread = 0;
+    final i = chats.indexWhere((x) => x.id == target.id);
     if (i > 0) chats.removeAt(i);
-    if (i != 0) chats.insert(0, c);
+    if (i != 0) chats.insert(0, target);
     notifyListeners();
   }
 
@@ -192,38 +382,34 @@ class ChatsStore extends ChangeNotifier {
   }
 
   /// Envoie un message (texte, photo ou vocal). Les fichiers sont chiffrés avant l'envoi si la discussion l'est.
+  /// Un texte est toujours gardé dans la file d'attente : il apparaît tout de suite et part dès que possible,
+  /// même si le chiffrement ou le réseau échoue pour l'instant.
   Future<void> send(Chat c, {String text = '', Uint8List? file, String kind = 'text', String mime = ''}) async {
     final eph = await _checkedEphemeral(c.id);
+    if (file == null) {
+      final pm = PendingMessage(
+        localId: '${DateTime.now().microsecondsSinceEpoch}_${c.id.hashCode}',
+        chatId: c.id,
+        text: text,
+        ephemeral: eph,
+        createdAt: DateTime.now(),
+      );
+      _outbox.putIfAbsent(c.id, () => []).add(pm);
+      await _saveOutbox();
+      notifyListeners();
+      await _flushPending(c);
+      return;
+    }
     String mediaPath = '';
     String? mk;
-    if (file != null) {
-      if (c.encrypted) {
-        final (enc, key) = await s.e2e.sealFile(file);
-        mk = key;
-        mediaPath = await s.api.upload(enc, 'f.bin', 'application/octet-stream');
-      } else {
-        mediaPath = await s.api.upload(file, kind == 'voice' ? 'v.m4a' : 'p.jpg', mime);
-      }
-    }
-    String body = text;
     if (c.encrypted) {
-      final recipients = <String, String>{
-        for (final m in c.members)
-          if (m.publicKey.isNotEmpty) m.id: m.publicKey,
-      };
-      recipients[s.me!.id] = s.e2e.publicKeyB64;
-      // Les clés publiques changent (nouvel appareil, nouveau membre) : on prend la dernière version
-      // quand le serveur répond, sinon on garde celles que l'on connaît (mieux vaut envoyer).
-      try {
-        final fresh = await refreshChat(c.id);
-        for (final m in fresh.members) {
-          if (m.publicKey.isNotEmpty) recipients[m.id] = m.publicKey;
-        }
-      } catch (_) {
-        /* hors ligne : le message part avec les clés déjà connues */
-      }
-      body = await s.e2e.seal({'t': text, if (mk != null) 'mk': mk}, recipients);
+      final (enc, key) = await s.e2e.sealFile(file);
+      mk = key;
+      mediaPath = await s.api.upload(enc, 'f.bin', 'application/octet-stream');
+    } else {
+      mediaPath = await s.api.upload(file, kind == 'voice' ? 'v.m4a' : 'p.jpg', mime);
     }
+    final body = c.encrypted ? await _sealText(c, text, mk: mk) : text;
     final r = await s.api.post('/api/chats/${c.id}/messages', {
       'kind': kind,
       'body': body,

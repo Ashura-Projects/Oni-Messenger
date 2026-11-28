@@ -23,6 +23,18 @@ void main() {
     expect(await b.open(jsonEncode(tampered), 'b', a.publicKeyB64), isNull, reason: 'message modifié refusé');
   });
 
+  test('clé de destinataire inutilisable : le message part quand même pour les autres', () async {
+    final a = E2E();
+    await a.loadSeed(List.filled(32, 4));
+    expect(E2E.isValidPublicKey(a.publicKeyB64), isTrue);
+    expect(E2E.isValidPublicKey(''), isFalse);
+    expect(E2E.isValidPublicKey('pas-une-cle'), isFalse);
+    final body = await a.seal({'t': 'coucou'}, {'a': a.publicKeyB64, 'b': 'pas-une-cle', 'c': ''});
+    final env = jsonDecode(body) as Map<String, dynamic>;
+    expect((env['k'] as Map).keys, ['a'], reason: 'les clés abîmées sont ignorées, pas bloquantes');
+    expect((await a.open(body, 'a', a.publicKeyB64))!['t'], 'coucou');
+  });
+
   test('fichiers (photos, vocaux) chiffrés', () async {
     final a = E2E();
     await a.loadSeed(List.filled(32, 9));

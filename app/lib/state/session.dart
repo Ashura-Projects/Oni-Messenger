@@ -53,12 +53,26 @@ class Session extends ChangeNotifier {
 
   Future<void> _start(User u) async {
     me = u;
-    await e2e.load(u.id);
-    if (u.publicKey != e2e.publicKeyB64) {
-      final r = await api.patch('/api/me', {'publicKey': e2e.publicKeyB64});
-      me = User.fromJson(r['user'] as Map<String, dynamic>);
-    }
+    await ensurePublicKey();
     rt.connect(api.token!);
+  }
+
+  /// Garantit une paire de clés utilisable sur cet appareil et que le serveur connaît la clé publique
+  /// (elle peut être absente ou abîmée après une réinstallation ou un ancien format).
+  Future<String> ensurePublicKey() async {
+    final u = me;
+    if (u == null) return '';
+    final pub = await e2e.ensure(u.id);
+    if (pub.isNotEmpty && u.publicKey != pub) {
+      try {
+        final r = await api.patch('/api/me', {'publicKey': pub});
+        me = User.fromJson(r['user'] as Map<String, dynamic>);
+        notifyListeners();
+      } catch (_) {
+        /* hors ligne : la clé sera renvoyée à la prochaine connexion */
+      }
+    }
+    return pub;
   }
 
   Future<void> updateProfile(Map<String, dynamic> fields) async {
