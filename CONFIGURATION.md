@@ -18,15 +18,17 @@ Settings → Secrets and variables → Actions (voir en bas).
 ## Fonctions (écris oui ou non)
 - Comptes (pseudo + mot de passe) : oui
 - Messages privés à deux : oui
-- Groupes :
-- Envoi de photos :
-- Messages vocaux :
-- Appels audio :
-- Appels vidéo :
-- Messages éphémères — délais proposés (ex. 1 min, 1 h, 24 h, après lecture) :
+- Groupes : oui
+- Envoi de photos : oui
+- Messages vocaux : oui
+- Appels audio : oui
+- Appels vidéo : non
+- Messages éphémères — délais proposés (ex. 1 min, 1 h, 24 h, après lecture) : oui
 - Messages gardés (historique) : oui
-- Ajouter un contact par (pseudo, code QR, lien) :
-- Autre chose que tu veux :
+- Ajouter un contact par (pseudo, code QR, lien) : oui
+- Autre chose que tu veux : profil user pour mettre des publications public et photo profil
+  groupe public et privé. et story public et privé pour mettre une publication ou image en story 24h
+  
 
 ---
 
