@@ -1,0 +1,25 @@
+{
+  "name": "oni-messenger-server",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Serveur d'Oni-Messenger : comptes, discussions, médias, publications, stories, appels (signalisation).",
+  "main": "src/index.js",
+  "scripts": {
+    "start": "node src/index.js",
+    "test": "node --test --test-concurrency=1 test/*.test.js"
+  },
+  "engines": {
+    "node": ">=20"
+  },
+  "dependencies": {
+    "@fastify/cors": "^11.4.3",
+    "@fastify/multipart": "^10.1.9",
+    "@fastify/static": "^11.0.0",
+    "@fastify/websocket": "^11.3.7",
+    "bcryptjs": "^3.0.3",
+    "fastify": "^5.12.8",
+    "jsonwebtoken": "^9.0.3",
+    "pg": "^8.23.1"
+  }
+}

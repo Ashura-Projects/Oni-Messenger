@@ -1,0 +1,55 @@
+name: Serveur (tests et déploiement)
+
+on:
+  push:
+    branches: [main]
+    paths: ["server/**", "deploy/**", ".github/workflows/server.yml"]
+  workflow_dispatch:
+
+jobs:
+  tests:
+    runs-on: ubuntu-24.04
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: oni
+          POSTGRES_HOST_AUTH_METHOD: trust
+          POSTGRES_DB: oni_test
+        ports: ["5432:5432"]
+        options: --health-cmd pg_isready --health-interval 5s --health-retries 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: npm ci
+        working-directory: server
+      - run: npm test
+        working-directory: server
+        env:
+          DATABASE_URL: postgres://oni@localhost:5432/oni_test
+          MEDIA_DIR: /tmp/media
+
+  deploy:
+    needs: tests
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: Envoi sur le VPS et installation
+        env:
+          HOST: ${{ secrets.VPS_HOST }}
+          USER: ${{ secrets.VPS_USER }}
+          SSHPASS: ${{ secrets.VPS_PASSWORD }}
+        run: |
+          sudo apt-get install -y -q sshpass >/dev/null
+          OPTS="-o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o ConnectTimeout=20"
+          tar --exclude=server/node_modules -czf /tmp/oni.tgz server deploy
+          sshpass -e scp $OPTS /tmp/oni.tgz "$USER@$HOST:/tmp/oni.tgz"
+          sshpass -e ssh $OPTS "$USER@$HOST" "mkdir -p /opt/oni/src && tar -xzf /tmp/oni.tgz -C /opt/oni/src && bash /opt/oni/src/deploy/install.sh $HOST"
+      - name: Vérification depuis Internet
+        run: |
+          D="$(echo '${{ secrets.VPS_HOST }}' | tr . -).sslip.io"
+          for i in $(seq 1 20); do curl -fsS "https://$D/health" && exit 0; sleep 6; done
+          echo "HTTPS pas encore prêt (certificat en cours ?)"; curl -sS "http://$D/health" || true; exit 1
