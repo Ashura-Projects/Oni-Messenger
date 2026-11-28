@@ -1,19 +1,30 @@
 #!/usr/bin/env bash
 # Installation / mise à jour d'Oni-Messenger sur le VPS (lancé par GitHub Actions, en root).
+# Sans Docker (plus léger sur un petit VPS) : Node.js, PostgreSQL et coturn installés directement,
+# l'API tourne en service systemd « oni-api », Caddy fait le HTTPS devant.
 set -euo pipefail
 IP="${1:?ip}"
 DOMAIN="$(echo "$IP" | tr . -).sslip.io"
 ROOT=/opt/oni
-mkdir -p "$ROOT/data/media" "$ROOT/data/postgres" "$ROOT/data/apk"
-export DEBIAN_FRONTEND=noninteractive
+export DEBIAN_FRONTEND=noninteractive NEEDRESTART_MODE=a
+mkdir -p "$ROOT/data/media" "$ROOT/data/apk"
 
-# 1. Docker
-if ! command -v docker >/dev/null 2>&1; then
-  apt-get update -q
-  apt-get install -y -q docker.io docker-compose-v2 || apt-get install -y -q docker.io docker-compose
-  systemctl enable --now docker
+# 0. Docker n'est plus utilisé (il avait coupé le réseau du VPS) : arrêté s'il est là.
+if systemctl list-unit-files | grep -q '^docker.service'; then
+  systemctl disable --now docker.socket docker.service containerd.service 2>/dev/null || true
 fi
-if docker compose version >/dev/null 2>&1; then DC="docker compose"; else DC="docker-compose"; fi
+
+# 1. Paquets
+NEED=""
+command -v node >/dev/null 2>&1 || NEED="$NEED nodejs"
+command -v psql >/dev/null 2>&1 || NEED="$NEED postgresql"
+command -v turnserver >/dev/null 2>&1 || NEED="$NEED coturn"
+command -v caddy >/dev/null 2>&1 || NEED="$NEED caddy"
+command -v keytool >/dev/null 2>&1 || NEED="$NEED openjdk-17-jre-headless"
+if [ -n "$NEED" ]; then
+  apt-get update -q
+  apt-get install -y -q $NEED
+fi
 
 # 2. Secrets (une seule fois)
 if [ ! -f "$ROOT/.env" ]; then
@@ -24,13 +35,17 @@ if [ ! -f "$ROOT/.env" ]; then
     echo "TURN_SECRET=$(openssl rand -hex 32)"
   } > "$ROOT/.env"
 fi
-sed -i '/^PUBLIC_IP=/d;/^DOMAIN=/d' "$ROOT/.env"
-echo "PUBLIC_IP=$IP" >> "$ROOT/.env"
-echo "DOMAIN=$DOMAIN" >> "$ROOT/.env"
+set -a; . "$ROOT/.env"; set +a
 
-# 2b. Clé de signature de l'application (une seule fois) : chaque mise à jour doit être signée par la même clé
+# 3. Base PostgreSQL
+systemctl enable --now postgresql
+su postgres -c "psql -tAc \"SELECT 1 FROM pg_roles WHERE rolname='oni'\"" | grep -q 1 \
+  || su postgres -c "psql -c \"CREATE ROLE oni LOGIN PASSWORD '$POSTGRES_PASSWORD'\""
+su postgres -c "psql -tAc \"SELECT 1 FROM pg_database WHERE datname='oni'\"" | grep -q 1 \
+  || su postgres -c "createdb -O oni oni"
+
+# 4. Clé de signature de l'application (une seule fois) : chaque mise à jour doit être signée par la même clé
 if [ ! -f "$ROOT/keystore.jks" ]; then
-  command -v keytool >/dev/null 2>&1 || apt-get install -y -q openjdk-17-jre-headless
   umask 077
   openssl rand -hex 20 > "$ROOT/keystore.pass"
   keytool -genkeypair -keystore "$ROOT/keystore.jks" -alias oni -keyalg RSA -keysize 2048 -validity 20000 \
@@ -38,10 +53,50 @@ if [ ! -f "$ROOT/keystore.jks" ]; then
     -dname "CN=Oni-Messenger, O=Ashura" >/dev/null
 fi
 
-# 3. Caddy (HTTPS automatique) devant l'API
-if ! command -v caddy >/dev/null 2>&1; then
-  apt-get update -q && apt-get install -y -q caddy
-fi
+# 5. API (préparée par GitHub Actions avec ses dépendances) en service systemd
+rm -rf "$ROOT/api.new" && cp -r "$ROOT/src/server" "$ROOT/api.new"
+rm -rf "$ROOT/api" && mv "$ROOT/api.new" "$ROOT/api"
+cat > /etc/systemd/system/oni-api.service <<UNIT
+[Unit]
+Description=Oni-Messenger API
+After=network.target postgresql.service
+
+[Service]
+WorkingDirectory=$ROOT/api
+Environment=PORT=3000
+Environment=DATABASE_URL=postgres://oni:$POSTGRES_PASSWORD@127.0.0.1:5432/oni
+Environment=JWT_SECRET=$JWT_SECRET
+Environment=TURN_SECRET=$TURN_SECRET
+Environment=TURN_HOST=$IP
+Environment=PUBLIC_URL=https://$DOMAIN
+Environment=MEDIA_DIR=$ROOT/data/media
+Environment=APK_DIR=$ROOT/data/apk
+ExecStart=/usr/bin/node src/index.js
+Restart=always
+RestartSec=3
+MemoryMax=600M
+
+[Install]
+WantedBy=multi-user.target
+UNIT
+
+# 6. Relais d'appels (coturn)
+cat > /etc/turnserver.conf <<TURN
+listening-port=3478
+min-port=49152
+max-port=49200
+use-auth-secret
+static-auth-secret=$TURN_SECRET
+realm=$DOMAIN
+external-ip=$IP
+fingerprint
+no-cli
+no-tls
+no-dtls
+TURN
+sed -i 's/^#\?TURNSERVER_ENABLED=.*/TURNSERVER_ENABLED=1/' /etc/default/coturn 2>/dev/null || true
+
+# 7. Caddy (HTTPS automatique) devant l'API
 CF=/etc/caddy/Caddyfile
 SITE="$DOMAIN {
 	encode gzip
@@ -49,29 +104,24 @@ SITE="$DOMAIN {
 }"
 if [ -f "$CF" ] && ! grep -q "$DOMAIN" "$CF"; then
   cp "$CF" "$CF.avant-oni.$(date +%s)"
-  if grep -q "/usr/share/caddy" "$CF" && ! grep -qE '^[a-z0-9].*\{' <(grep -v '^:80' "$CF" | grep -v '^#'); then
-    echo "$SITE" > "$CF"   # configuration d'origine (page par défaut) : remplacée
-  else
-    printf '\n%s\n' "$SITE" >> "$CF"   # autres sites présents : on ajoute le nôtre
-  fi
+  if grep -q "/usr/share/caddy" "$CF"; then echo "$SITE" > "$CF"; else printf '\n%s\n' "$SITE" >> "$CF"; fi
 elif [ ! -f "$CF" ]; then
   mkdir -p /etc/caddy && echo "$SITE" > "$CF"
 fi
-systemctl enable caddy >/dev/null 2>&1 || true
-systemctl reload caddy || systemctl restart caddy
 
-# 4. Pare-feu local (ufw), si actif
+# 8. Pare-feu local (ufw), s'il est actif
 if command -v ufw >/dev/null 2>&1 && ufw status | grep -q "Status: active"; then
-  ufw allow 80/tcp; ufw allow 443/tcp; ufw allow 3478; ufw allow 49152:49200/udp
+  ufw allow 22/tcp; ufw allow 80/tcp; ufw allow 443/tcp; ufw allow 3478; ufw allow 49152:49200/udp
 fi
 
-# 5. Lancement
-cd "$ROOT/src/deploy"
-$DC --env-file "$ROOT/.env" up -d --build --remove-orphans
-docker image prune -f >/dev/null 2>&1 || true
+systemctl daemon-reload
+systemctl enable --now oni-api coturn caddy
+systemctl restart oni-api coturn
+systemctl reload caddy || systemctl restart caddy
 for i in $(seq 1 30); do
-  if curl -fsS http://127.0.0.1:3000/health >/dev/null; then echo "API OK"; break; fi
+  if curl -fsS http://127.0.0.1:3000/health >/dev/null 2>&1; then break; fi
   sleep 2
 done
 curl -fsS http://127.0.0.1:3000/health
+echo
 echo "Oni-Messenger en ligne : https://$DOMAIN"
