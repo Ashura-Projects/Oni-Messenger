@@ -35,6 +35,8 @@ jobs:
     needs: tests
     if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    concurrency: vps
     steps:
       - uses: actions/checkout@v4
       - name: Envoi sur le VPS et installation
