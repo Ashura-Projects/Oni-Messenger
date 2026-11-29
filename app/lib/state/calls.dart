@@ -334,12 +334,7 @@ class Calls extends ChangeNotifier {
           notifyListeners();
           // Sonnerie et écran d'appel même application fermée : plein écran si le téléphone est
           // verrouillé, bandeau avec « Répondre » / « Raccrocher » si une autre application est ouverte.
-          unawaited(
-            Notify.incomingCall(
-              peerId: from,
-              name: (peer?.displayName.isNotEmpty ?? false) ? peer!.displayName : (p['name'] as String? ?? 'Appel entrant'),
-            ),
-          );
+          unawaited(_ring(from, p['name'] as String? ?? ''));
           // Pendant la sonnerie : on prépare la connexion et on demande le micro pour que
           // « Décrocher » soit quasi instantané.
           unawaited(_peer().then((_) {}, onError: (_) {}));
@@ -378,6 +373,25 @@ class Calls extends ChangeNotifier {
       // Une signalisation abîmée ne doit pas laisser l'application plantée sur un appel fantôme.
       if (kind != 'ice' && kind != 'offer' && peer?.id == from) _end('Appel interrompu.');
     }
+  }
+
+  /// Sonnerie de l'appel entrant, avec le nom, le pseudo et la photo de l'appelant.
+  Future<void> _ring(String from, String fallbackName) async {
+    final u = peer;
+    Uint8List? photo;
+    final url = u?.avatarUrl ?? '';
+    if (url.isNotEmpty) {
+      try {
+        photo = await s.api.download(url);
+      } catch (_) {
+        /* photo indisponible : la notification s'affiche sans */
+      }
+    }
+    if (state != CallState.incoming) return; // appel déjà terminé ou décroché
+    final name = (u != null && u.displayName.isNotEmpty)
+        ? u.displayName
+        : (u != null && u.username.isNotEmpty ? u.username : (fallbackName.isNotEmpty ? fallbackName : 'Appel entrant'));
+    await Notify.incomingCall(peerId: from, name: name, username: u?.username ?? '', avatar: photo);
   }
 
   /// Bouton « Répondre » / « Raccrocher » de la notification d'appel.

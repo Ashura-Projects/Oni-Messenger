@@ -63,6 +63,11 @@ class _CallScreenState extends State<CallScreen> {
             if (peer != null) Avatar.of(peer, size: 120, ring: true),
             const SizedBox(height: 20),
             Text(peer?.displayName ?? '', style: const TextStyle(fontSize: 28, fontWeight: FontWeight.bold)),
+            if (peer != null && peer.username.isNotEmpty)
+              Padding(
+                padding: const EdgeInsets.only(top: 4),
+                child: Text('@${peer.username}', style: const TextStyle(color: kTextDim, fontSize: 15)),
+              ),
             const SizedBox(height: 8),
             Text(idle ? c.status : _duration(c), style: const TextStyle(color: kTextDim, fontSize: 16)),
             const Spacer(),

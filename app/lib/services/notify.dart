@@ -168,10 +168,18 @@ class Notify {
 
   /// Appel entrant : plein écran si le téléphone est verrouillé ou en veille, bandeau avec
   /// « Répondre » / « Raccrocher » si une autre application est ouverte. La sonnerie boucle.
-  static Future<void> incomingCall({required String peerId, required String name, bool video = false}) async {
+  static Future<void> incomingCall({
+    required String peerId,
+    required String name,
+    String username = '',
+    Uint8List? avatar,
+    bool video = false,
+  }) async {
     try {
       await init();
       final action = video ? 'Appel vidéo entrant' : 'Appel audio entrant';
+      // Pseudo affiché sous le nom, sauf quand le nom est déjà le pseudo.
+      final body = username.isNotEmpty && username.toLowerCase() != name.toLowerCase() ? '$action · @$username' : action;
       final details = NotificationDetails(
         android: AndroidNotificationDetails(
           _callChannel,
@@ -190,7 +198,9 @@ class Notify {
           audioAttributesUsage: AudioAttributesUsage.notificationRingtone,
           visibility: NotificationVisibility.public,
           ticker: action,
-          styleInformation: BigTextStyleInformation(action),
+          styleInformation: BigTextStyleInformation(body),
+          // Photo de l'appelant dans la notification (si elle a pu être téléchargée).
+          largeIcon: avatar == null || avatar.isEmpty ? null : ByteArrayAndroidBitmap(avatar),
           // FLAG_INSISTENT : la sonnerie se répète jusqu'à la réponse ou le refus.
           additionalFlags: Int32List.fromList([4]),
           actions: const [
@@ -202,7 +212,7 @@ class Notify {
       await _plugin.show(
         id: _callId,
         title: name.isEmpty ? 'Appel entrant' : name,
-        body: action,
+        body: body,
         notificationDetails: details,
         payload: 'call:$peerId',
       );
