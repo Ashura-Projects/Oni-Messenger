@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:isolate';
 import 'dart:ui' show IsolateNameServer;
 
@@ -29,6 +30,9 @@ Future<void> main() async {
   final session = Session();
   final chats = ChatsStore(session);
   final calls = Calls(session);
+  // Session reprise avant l'affichage : la connexion temps réel démarre même sans écran, quand le
+  // service d'arrière-plan relance l'application fermée.
+  await session.restore();
   Notify.onOpen = (chatId) {
     appNavigatorKey.currentState?.push(MaterialPageRoute(builder: (_) => ChatScreen(chatId: chatId)));
   };
@@ -44,6 +48,7 @@ Future<void> main() async {
     }
   });
   Notify.onCallAction = calls.handleNotificationAction;
+  if (session.loggedIn) unawaited(OniKeepAlive.start());
   runApp(
     MultiProvider(
       providers: [
@@ -70,7 +75,6 @@ class _OniAppState extends State<OniApp> {
   @override
   void initState() {
     super.initState();
-    widget.session.restore();
     Future.delayed(const Duration(milliseconds: 1600), () {
       if (mounted) setState(() => _splash = false);
     });

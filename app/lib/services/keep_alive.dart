@@ -1,4 +1,5 @@
 import 'package:flutter/services.dart';
+import 'package:flutter/widgets.dart';
 import 'package:permission_handler/permission_handler.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
@@ -29,6 +30,8 @@ class OniKeepAlive {
   /// Une seule fois : autoriser l'application à rester active en arrière-plan, et les appels en
   /// plein écran sur les Android récents (l'utilisateur peut refuser, l'application fonctionne).
   static Future<void> _askOnce() async {
+    // Sans écran (service d'arrière-plan), aucune demande d'autorisation ne peut s'afficher.
+    if (WidgetsBinding.instance.platformDispatcher.views.isEmpty) return;
     try {
       final prefs = await SharedPreferences.getInstance();
       if (prefs.getBool('bg_asked') != true) {
