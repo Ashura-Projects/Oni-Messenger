@@ -1,5 +1,4 @@
 import 'dart:async';
-import 'dart:typed_data';
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter/widgets.dart';
@@ -465,10 +464,8 @@ class Calls extends ChangeNotifier with WidgetsBindingObserver {
     if (url.isNotEmpty) {
       try {
         photo = await s.api.download(url);
-        if (photo != null) {
-          _avatar = photo; // déjà téléchargée : la notification d'appel en cours la réutilise
-          _avatarTried = true;
-        }
+        _avatar = photo; // déjà téléchargée : la notification d'appel en cours la réutilise
+        _avatarTried = true;
       } catch (_) {
         /* photo indisponible : la notification s'affiche sans */
       }
