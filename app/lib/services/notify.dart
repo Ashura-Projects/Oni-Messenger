@@ -30,7 +30,9 @@ class Notify {
 
   static const _msgChannel = 'messages';
   static const _summaryChannel = 'messages_resume';
-  static const _callChannel = 'appels_v1';
+
+  /// Canal créé par Android (CallChannel.kt) : c'est lui qui porte la sonnerie personnalisée.
+  static const _callChannel = 'appels_v2';
   static const _group = 'oni_messages';
   static const _summaryId = 7001;
   static const _callId = 7002;
@@ -80,20 +82,8 @@ class Notify {
           enableVibration: false,
         ),
       );
-      await android?.createNotificationChannel(
-        AndroidNotificationChannel(
-          _callChannel,
-          'Appels entrants',
-          description: 'Sonnerie des appels entrants',
-          importance: Importance.max,
-          playSound: true,
-          sound: const RawResourceAndroidNotificationSound('sonnerie'),
-          enableVibration: true,
-          vibrationPattern: Int64List.fromList([0, 900, 700, 900, 700]),
-          audioAttributesUsage: AudioAttributesUsage.notificationRingtone,
-          showBadge: false,
-        ),
-      );
+      // Le canal des appels est créé côté Android (CallChannel.kt) avec la sonnerie de
+      // l'application : le créer ici avec un nom de fichier donnerait un canal muet.
     } catch (_) {
       /* plateforme sans notifications : l'application continue normalement */
     }
