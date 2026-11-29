@@ -3,6 +3,7 @@ import 'dart:typed_data';
 import 'package:cached_network_image/cached_network_image.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:provider/provider.dart';
+import 'package:share_plus/share_plus.dart';
 
 import '../config.dart';
 import '../services/updater.dart';
@@ -64,10 +65,19 @@ class _ProfileScreenState extends State<ProfileScreen> {
               if (v == 'edit') Navigator.of(context).push(MaterialPageRoute(builder: (_) => const EditProfileScreen()));
               if (v == 'logout') s.logout();
               if (v == 'update') Updater.check(context, silent: false);
+              if (v == 'share') {
+                SharePlus.instance.share(ShareParams(text: 'Installe Oni-Messenger, ma messagerie chiffrée : $kDownloadUrl'));
+              }
             },
             itemBuilder: (_) => const [
               PopupMenuItem(value: 'edit', child: Text('Modifier le profil')),
               PopupMenuItem(value: 'update', child: Text('Rechercher une mise à jour')),
+              PopupMenuItem(
+                value: 'share',
+                child: Row(children: [Icon(Icons.share_outlined, size: 20), SizedBox(width: 10), Text('Partager')]),
+              ),
+              // QR code de partage : il pointe vers le téléchargement de l'application.
+              PopupMenuItem(value: 'qr', enabled: false, height: 218, child: _ShareQr()),
               PopupMenuItem(value: 'logout', child: Text('Se déconnecter')),
             ],
           ),
@@ -130,14 +140,82 @@ class _ProfileScreenState extends State<ProfileScreen> {
   }
 }
 
-class PostCard extends StatelessWidget {
+/// QR code du téléchargement, affiché dans le menu du profil juste sous « Partager ».
+class _ShareQr extends StatelessWidget {
+  const _ShareQr();
+
+  @override
+  Widget build(BuildContext context) {
+    return SizedBox(
+      width: 176,
+      child: Column(mainAxisSize: MainAxisSize.min, children: [
+        ClipRRect(
+          borderRadius: BorderRadius.circular(8),
+          child: Image.asset('assets/qr_partage.png', width: 160, height: 160, filterQuality: FilterQuality.medium),
+        ),
+        const SizedBox(height: 6),
+        const Text('Scannez pour installer', style: TextStyle(fontSize: 12, color: kTextDim)),
+      ]),
+    );
+  }
+}
+
+class PostCard extends StatefulWidget {
   final Post post;
   final VoidCallback? onDeleted;
   const PostCard({super.key, required this.post, this.onDeleted});
 
   @override
+  State<PostCard> createState() => _PostCardState();
+}
+
+class _PostCardState extends State<PostCard> {
+  late bool _liked = widget.post.liked;
+  late int _likes = widget.post.likes;
+  late int _comments = widget.post.comments;
+
+  /// J'aime : changement immédiat à l'écran, confirmé (ou annulé) par le serveur.
+  Future<void> _toggleLike() async {
+    final api = context.read<Session>().api;
+    final was = _liked;
+    setState(() {
+      _liked = !was;
+      _likes += was ? -1 : 1;
+    });
+    try {
+      final r = await api.post('/api/posts/${widget.post.id}/like', {});
+      if (!mounted) return;
+      setState(() {
+        _liked = r['liked'] as bool? ?? _liked;
+        _likes = (r['likes'] as num?)?.toInt() ?? _likes;
+      });
+    } catch (_) {
+      if (!mounted) return;
+      setState(() {
+        _liked = was;
+        _likes += was ? 1 : -1;
+      });
+    }
+  }
+
+  Future<void> _openComments() async {
+    await showModalBottomSheet<void>(
+      context: context,
+      backgroundColor: kSurface,
+      isScrollControlled: true,
+      builder: (c) => CommentsSheet(
+        post: widget.post,
+        onCount: (n) {
+          if (mounted) setState(() => _comments = n);
+        },
+      ),
+    );
+  }
+
+  @override
   Widget build(BuildContext context) {
     final s = context.read<Session>();
+    final post = widget.post;
     return Card(
       color: kSurface,
       margin: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
@@ -153,14 +231,150 @@ class PostCard extends StatelessWidget {
                   icon: const Icon(Icons.delete_outline),
                   onPressed: () => guard(context, () async {
                     await s.api.delete('/api/posts/${post.id}');
-                    onDeleted?.call();
+                    widget.onDeleted?.call();
                   }),
                 )
               : null,
         ),
         if (post.mediaUrl.isNotEmpty) CachedNetworkImage(imageUrl: mediaUrl(post.mediaUrl), width: double.infinity, fit: BoxFit.cover),
         if (post.text.isNotEmpty) Padding(padding: const EdgeInsets.all(14), child: Text(post.text, style: const TextStyle(fontSize: 15))),
+        Padding(
+          padding: const EdgeInsets.fromLTRB(4, 0, 4, 2),
+          child: Row(children: [
+            TextButton.icon(
+              onPressed: _toggleLike,
+              icon: Icon(_liked ? Icons.favorite : Icons.favorite_border, size: 20, color: _liked ? kRed : kTextDim),
+              label: Text('$_likes', style: TextStyle(color: _liked ? kRed : kTextDim)),
+            ),
+            TextButton.icon(
+              onPressed: _openComments,
+              icon: const Icon(Icons.chat_bubble_outline, size: 19, color: kTextDim),
+              label: Text(_comments > 0 ? '$_comments' : 'Commenter', style: const TextStyle(color: kTextDim)),
+            ),
+          ]),
+        ),
       ]),
+    );
+  }
+}
+
+/// Commentaires d'une publication : liste et envoi, dans une feuille qui monte du bas.
+class CommentsSheet extends StatefulWidget {
+  final Post post;
+  final ValueChanged<int>? onCount;
+  const CommentsSheet({super.key, required this.post, this.onCount});
+
+  @override
+  State<CommentsSheet> createState() => _CommentsSheetState();
+}
+
+class _CommentsSheetState extends State<CommentsSheet> {
+  final _input = TextEditingController();
+  List<Map<String, dynamic>> _items = [];
+  bool _loading = true;
+  bool _sending = false;
+
+  @override
+  void initState() {
+    super.initState();
+    _load();
+  }
+
+  @override
+  void dispose() {
+    _input.dispose();
+    super.dispose();
+  }
+
+  Future<void> _load() async {
+    try {
+      final r = await context.read<Session>().api.get('/api/posts/${widget.post.id}/comments');
+      if (!mounted) return;
+      setState(() {
+        _items = ((r['comments'] as List?) ?? []).cast<Map<String, dynamic>>();
+        _loading = false;
+      });
+      widget.onCount?.call(_items.length);
+    } catch (_) {
+      if (mounted) setState(() => _loading = false);
+    }
+  }
+
+  Future<void> _send() async {
+    final text = _input.text.trim();
+    if (text.isEmpty || _sending) return;
+    final s = context.read<Session>();
+    setState(() => _sending = true);
+    final ok = await guard(context, () => s.api.post('/api/posts/${widget.post.id}/comments', {'text': text}));
+    if (!mounted) return;
+    setState(() => _sending = false);
+    if (ok) {
+      _input.clear();
+      await _load();
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Padding(
+      padding: EdgeInsets.only(bottom: MediaQuery.of(context).viewInsets.bottom),
+      child: SafeArea(
+        child: Column(mainAxisSize: MainAxisSize.min, children: [
+          Padding(
+            padding: const EdgeInsets.fromLTRB(16, 14, 16, 6),
+            child: Row(children: [
+              const Text('Commentaires', style: TextStyle(fontWeight: FontWeight.bold, fontSize: 16)),
+              const Spacer(),
+              if (_items.isNotEmpty) Text('${_items.length}', style: const TextStyle(color: kTextDim)),
+            ]),
+          ),
+          SizedBox(
+            height: 300,
+            child: _loading
+                ? const Center(child: CircularProgressIndicator(color: kRed))
+                : _items.isEmpty
+                    ? const Center(child: Text('Aucun commentaire.\nSoyez le premier !', textAlign: TextAlign.center, style: TextStyle(color: kTextDim)))
+                    : ListView.builder(
+                        controller: ScrollController(),
+                        itemCount: _items.length,
+                        itemBuilder: (c, i) {
+                          final comment = _items[i];
+                          final author = User.fromJson(comment['author'] as Map<String, dynamic>);
+                          return ListTile(
+                            leading: Avatar.of(author, size: 34),
+                            title: Row(children: [
+                              Flexible(child: Text(author.displayName, style: const TextStyle(fontWeight: FontWeight.w600, fontSize: 14))),
+                              const SizedBox(width: 8),
+                              Text(ago(DateTime.parse(comment['createdAt'] as String).toLocal()), style: const TextStyle(color: kTextDim, fontSize: 11)),
+                            ]),
+                            subtitle: Text(comment['text'] as String? ?? ''),
+                          );
+                        },
+                      ),
+          ),
+          Padding(
+            padding: const EdgeInsets.fromLTRB(12, 4, 8, 12),
+            child: Row(children: [
+              Expanded(
+                child: TextField(
+                  controller: _input,
+                  minLines: 1,
+                  maxLines: 4,
+                  textInputAction: TextInputAction.send,
+                  onSubmitted: (_) => _send(),
+                  decoration: const InputDecoration(hintText: 'Écrire un commentaire…'),
+                ),
+              ),
+              IconButton(
+                onPressed: _sending ? null : _send,
+                icon: _sending
+                    ? const SizedBox(width: 20, height: 20, child: CircularProgressIndicator(strokeWidth: 2, color: kRed))
+                    : const Icon(Icons.send, color: kRed),
+              ),
+            ]),
+          ),
+        ]),
+      ),
     );
   }
 }

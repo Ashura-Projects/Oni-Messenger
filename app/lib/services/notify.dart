@@ -28,6 +28,11 @@ class Notify {
   /// Bouton d'une notification d'appel : 'accept' ou 'decline' avec l'identifiant de l'appelant.
   static void Function(String action, String peerId)? onCallAction;
 
+  /// Action d'appel qui a ouvert l'application (téléphone verrouillé, application fermée) :
+  /// transmise dès que l'application est prête, pour ne pas perdre le « Répondre ».
+  static String? pendingAction;
+  static String pendingPeer = '';
+
   static const _msgChannel = 'messages';
   static const _summaryChannel = 'messages_resume';
 
@@ -58,6 +63,15 @@ class Notify {
         },
         onDidReceiveBackgroundNotificationResponse: notificationActionBackground,
       );
+      // L'application a été ouverte par un bouton de notification (Répondre / Raccrocher).
+      try {
+        final launch = await _plugin.getNotificationAppLaunchDetails();
+        final response = launch?.notificationResponse;
+        if (launch?.didNotificationLaunchApp == true && response != null && (response.actionId ?? '').isNotEmpty) {
+          pendingAction = response.actionId;
+          pendingPeer = _peerOf(response.payload);
+        }
+      } catch (_) {}
       // Android 13+ : l'utilisateur doit autoriser les notifications (une seule fois).
       final android = _plugin.resolvePlatformSpecificImplementation<AndroidFlutterLocalNotificationsPlugin>();
       await android?.requestNotificationsPermission();
@@ -127,6 +141,24 @@ class Notify {
     } catch (_) {
       /* notifications refusées ou indisponibles : on n'empêche pas l'application de fonctionner */
     }
+  }
+
+  /// Notification simple (j'aime, commentaire) : pas d'ouverture de discussion au toucher.
+  static Future<void> simple({required String title, required String body, int id = 7003}) async {
+    try {
+      await init();
+      final details = NotificationDetails(
+        android: AndroidNotificationDetails(
+          _msgChannel,
+          'Messages',
+          channelDescription: 'Nouveaux messages reçus',
+          importance: Importance.defaultImportance,
+          priority: Priority.defaultPriority,
+          styleInformation: BigTextStyleInformation(body),
+        ),
+      );
+      await _plugin.show(id: id, title: title, body: body, notificationDetails: details, payload: '');
+    } catch (_) {}
   }
 
   /// Résumé groupé de toutes les discussions, avec le compteur de non-lus. Disparaît à zéro.

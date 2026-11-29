@@ -6,6 +6,26 @@ import { config } from '../config.js';
 const VISIBLE = `(p.user_id = $1 OR p.visibility = 'public'
   OR EXISTS (SELECT 1 FROM contacts c WHERE c.user_id = p.user_id AND c.contact_id = $1))`;
 
+// Nombre de « j'aime », mon « j'aime », nombre de commentaires (userId = $1).
+const COUNTS = `(SELECT count(*)::int FROM post_likes l WHERE l.post_id = p.id) AS likes,
+  EXISTS (SELECT 1 FROM post_likes l WHERE l.post_id = p.id AND l.user_id = $1) AS liked,
+  (SELECT count(*)::int FROM post_comments c WHERE c.post_id = p.id) AS comments`;
+
+function formatComment(r) {
+  return {
+    id: r.id,
+    text: r.text,
+    createdAt: r.created_at,
+    author: publicUser({ ...r, id: r.user_id, created_at: r.u_created }),
+  };
+}
+
+/// Publication visible par cet utilisateur, ou undefined.
+async function visiblePost(db, postId, userId) {
+  const { rows } = await db.query(`SELECT p.* FROM posts p WHERE p.id = $2 AND ${VISIBLE}`, [userId, postId]);
+  return rows[0];
+}
+
 function formatPost(r) {
   return {
     id: r.id,
@@ -13,6 +33,9 @@ function formatPost(r) {
     mediaUrl: r.media_url,
     visibility: r.visibility,
     createdAt: r.created_at,
+    likes: r.likes ?? 0,
+    liked: r.liked ?? false,
+    comments: r.comments ?? 0,
     author: publicUser({ ...r, id: r.user_id, created_at: r.u_created }),
   };
 }
@@ -40,7 +63,7 @@ export default async function social(app) {
   app.get('/api/feed', async (req) => {
     const explore = req.query.explore === '1';
     const { rows } = await db.query(
-      `SELECT p.*, u.username, u.display_name, u.bio, u.avatar_url, u.public_key, u.last_seen FROM posts p
+      `SELECT p.*, u.username, u.display_name, u.bio, u.avatar_url, u.public_key, u.last_seen, ${COUNTS} FROM posts p
        JOIN users u ON u.id = p.user_id WHERE ${VISIBLE}
        ${explore ? "AND p.visibility = 'public'" : 'AND (p.user_id = $1 OR p.user_id IN (SELECT contact_id FROM contacts WHERE user_id = $1))'}
        ORDER BY p.created_at DESC LIMIT 100`,
@@ -51,11 +74,70 @@ export default async function social(app) {
 
   app.get('/api/users/:id/posts', async (req) => {
     const { rows } = await db.query(
-      `SELECT p.*, u.username, u.display_name, u.bio, u.avatar_url, u.public_key, u.last_seen FROM posts p
+      `SELECT p.*, u.username, u.display_name, u.bio, u.avatar_url, u.public_key, u.last_seen, ${COUNTS} FROM posts p
        JOIN users u ON u.id = p.user_id WHERE p.user_id::text = $2 AND ${VISIBLE} ORDER BY p.created_at DESC LIMIT 200`,
       [req.userId, req.params.id]
     );
     return { posts: rows.map(formatPost) };
+  });
+
+  // « J'aime » : appuyer à nouveau le retire.
+  app.post('/api/posts/:id/like', async (req, reply) => {
+    const post = await visiblePost(db, req.params.id, req.userId);
+    if (!post) return reply.code(404).send({ error: 'Publication introuvable.' });
+    const del = await db.query('DELETE FROM post_likes WHERE post_id = $1 AND user_id = $2 RETURNING 1', [post.id, req.userId]);
+    let liked = false;
+    if (!del.rowCount) {
+      await db.query('INSERT INTO post_likes (post_id, user_id) VALUES ($1, $2) ON CONFLICT DO NOTHING', [post.id, req.userId]);
+      liked = true;
+    }
+    const count = await db.query('SELECT count(*)::int AS n FROM post_likes WHERE post_id = $1', [post.id]);
+    if (liked && post.user_id !== req.userId) {
+      await app.pushEvent(post.user_id, { type: 'like', postId: post.id, title: 'Oni-Messenger', body: 'Quelqu\'un a aimé votre publication.' });
+    }
+    return { liked, likes: count.rows[0].n };
+  });
+
+  app.get('/api/posts/:id/comments', async (req, reply) => {
+    const post = await visiblePost(db, req.params.id, req.userId);
+    if (!post) return reply.code(404).send({ error: 'Publication introuvable.' });
+    const { rows } = await db.query(
+      `SELECT c.*, u.username, u.display_name, u.bio, u.avatar_url, u.public_key, u.last_seen, u.created_at AS u_created
+       FROM post_comments c JOIN users u ON u.id = c.user_id WHERE c.post_id = $1 ORDER BY c.created_at ASC LIMIT 500`,
+      [post.id]
+    );
+    return { comments: rows.map(formatComment) };
+  });
+
+  app.post('/api/posts/:id/comments', async (req, reply) => {
+    const post = await visiblePost(db, req.params.id, req.userId);
+    if (!post) return reply.code(404).send({ error: 'Publication introuvable.' });
+    const text = String(req.body?.text || '').trim().slice(0, 1000);
+    if (!text) return reply.code(400).send({ error: 'Commentaire vide.' });
+    const { rows } = await db.query(
+      'INSERT INTO post_comments (post_id, user_id, text) VALUES ($1, $2, $3) RETURNING *',
+      [post.id, req.userId, text]
+    );
+    const me = await db.query('SELECT * FROM users WHERE id = $1', [req.userId]);
+    if (post.user_id !== req.userId) {
+      const who = me.rows[0]?.display_name || 'Quelqu\'un';
+      await app.pushEvent(post.user_id, {
+        type: 'comment',
+        postId: post.id,
+        title: 'Nouveau commentaire',
+        body: `${who} : ${text.length > 80 ? `${text.slice(0, 80)}…` : text}`,
+      });
+    }
+    return { comment: formatComment({ ...me.rows[0], ...rows[0] }) };
+  });
+
+  app.delete('/api/comments/:id', async (req) => {
+    await db.query(
+      `DELETE FROM post_comments c USING posts p
+       WHERE c.id = $1 AND p.id = c.post_id AND (c.user_id = $2 OR p.user_id = $2)`,
+      [req.params.id, req.userId]
+    );
+    return { ok: true };
   });
 
   app.post('/api/stories', async (req, reply) => {

@@ -97,3 +97,34 @@ CREATE TABLE IF NOT EXISTS push_tokens (
   token text NOT NULL,
   PRIMARY KEY (user_id, token)
 );
+
+-- J'aime et commentaires des publications.
+CREATE TABLE IF NOT EXISTS post_likes (
+  post_id uuid NOT NULL REFERENCES posts(id) ON DELETE CASCADE,
+  user_id uuid NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  created_at timestamptz NOT NULL DEFAULT now(),
+  PRIMARY KEY (post_id, user_id)
+);
+
+CREATE TABLE IF NOT EXISTS post_comments (
+  id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+  post_id uuid NOT NULL REFERENCES posts(id) ON DELETE CASCADE,
+  user_id uuid NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  text text NOT NULL,
+  created_at timestamptz NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS post_comments_post ON post_comments(post_id, created_at);
+
+-- Appels en attente : quand l'appelé a l'application fermée, l'invitation est gardée le temps qu'il
+-- la reçoive (notification poussée) et se connecte.
+CREATE TABLE IF NOT EXISTS call_invites (
+  id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+  from_user uuid NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  to_user uuid NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  sdp text NOT NULL,
+  name text NOT NULL DEFAULT '',
+  video boolean NOT NULL DEFAULT false,
+  created_at timestamptz NOT NULL DEFAULT now(),
+  expires_at timestamptz NOT NULL
+);
+CREATE INDEX IF NOT EXISTS call_invites_to ON call_invites(to_user);

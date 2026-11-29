@@ -5,6 +5,7 @@ import os from 'node:os';
 import { config } from '../config.js';
 import { verifyToken } from '../auth.js';
 import { member } from './chats.js';
+import { pushConfigured, sendPush } from '../push.js';
 
 // Temps réel (WebSocket /ws?token=…) : « en train d'écrire », signalisation des appels audio (offre, réponse,
 // candidats ICE, raccrocher, relayés tels quels entre les deux utilisateurs), présence.
@@ -99,6 +100,35 @@ async function turnStatus() {
   };
 }
 
+/// L'appelé a l'application fermée : on garde l'invitation et on réveille son téléphone (Firebase).
+/// Il reçoit l'offre dès qu'il se connecte, puis redemande une offre fraîche à l'appelant.
+async function inviteOffline(app, from, to, payload) {
+  if (!(await pushConfigured())) return false;
+  const db = app.db;
+  const { rows } = await db.query('SELECT display_name, username, avatar_url FROM users WHERE id = $1', [from]);
+  const u = rows[0];
+  if (!u) return false;
+  await db.query('DELETE FROM call_invites WHERE from_user = $1 AND to_user = $2', [from, to]);
+  await db.query(
+    `INSERT INTO call_invites (from_user, to_user, sdp, name, video, expires_at)
+     VALUES ($1, $2, $3, $4, $5, now() + make_interval(secs => 70))`,
+    [from, to, String(payload.sdp), u.display_name, !!payload.video]
+  );
+  const sent = await sendPush(db, [to], {
+    high: true,
+    data: {
+      type: 'call',
+      peerId: from,
+      name: u.display_name,
+      username: u.username,
+      avatar: u.avatar_url,
+      video: payload.video ? '1' : '0',
+    },
+  });
+  if (!sent) await db.query('DELETE FROM call_invites WHERE from_user = $1 AND to_user = $2', [from, to]);
+  return sent > 0;
+}
+
 export default async function realtime(app) {
   const db = app.db;
 
@@ -113,6 +143,29 @@ export default async function realtime(app) {
     }
     app.hub.add(uid, socket);
     db.query('UPDATE users SET last_seen = now() WHERE id = $1', [uid]).catch(() => {});
+    // Invitations d'appel reçues pendant que l'application était fermée : livrées dès la connexion.
+    db.query(
+      `DELETE FROM call_invites WHERE to_user = $1 AND expires_at > now()
+       RETURNING from_user, sdp, name, video`,
+      [uid]
+    )
+      .then(({ rows }) => {
+        for (const r of rows) {
+          if (!app.hub.online(r.from_user)) continue; // l'appelant a raccroché entre-temps
+          try {
+            socket.send(
+              JSON.stringify({
+                type: 'call',
+                from: r.from_user,
+                payload: { kind: 'offer', sdp: r.sdp, name: r.name, video: r.video, resumed: true },
+              })
+            );
+          } catch {
+            /* connexion déjà fermée */
+          }
+        }
+      })
+      .catch(() => {});
     socket.on('message', async (raw) => {
       let ev;
       try {
@@ -125,8 +178,19 @@ export default async function realtime(app) {
       } else if (ev.type === 'typing' && ev.chatId) {
         if (await member(db, ev.chatId, uid)) await app.hub.sendToChat(ev.chatId, { type: 'typing', chatId: ev.chatId, userId: uid }, uid);
       } else if (ev.type === 'call' && ev.to && ev.payload) {
-        const ok = app.hub.send(String(ev.to), { type: 'call', from: uid, payload: ev.payload });
-        if (!ok && ev.payload.kind === 'offer') socket.send(JSON.stringify({ type: 'call', from: ev.to, payload: { kind: 'unavailable' } }));
+        const to = String(ev.to);
+        const ok = app.hub.send(to, { type: 'call', from: uid, payload: ev.payload });
+        if (ok) {
+          if (ev.payload.kind === 'hangup' || ev.payload.kind === 'busy') {
+            db.query('DELETE FROM call_invites WHERE from_user = $1 AND to_user = $2', [uid, to]).catch(() => {});
+          }
+        } else if (ev.payload.kind === 'offer') {
+          // Application fermée chez l'appelé : notification poussée, l'appel reste en sonnerie.
+          const pushed = await inviteOffline(app, uid, to, ev.payload).catch(() => false);
+          if (!pushed) socket.send(JSON.stringify({ type: 'call', from: to, payload: { kind: 'unavailable' } }));
+        } else if (ev.payload.kind === 'hangup') {
+          db.query('DELETE FROM call_invites WHERE from_user = $1 AND to_user = $2', [uid, to]).catch(() => {});
+        }
       }
     });
     socket.on('close', () => {

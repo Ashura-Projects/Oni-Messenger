@@ -16,6 +16,7 @@ import messages from './routes/messages.js';
 import media, { removeMedia } from './routes/media.js';
 import social from './routes/social.js';
 import realtime from './routes/realtime.js';
+import { pushConfigured, sendPush } from './push.js';
 
 // Construit le serveur (utilisé par index.js et par les tests).
 export async function buildApp(db, opts = {}) {
@@ -24,6 +25,26 @@ export async function buildApp(db, opts = {}) {
   app.decorate('hub', new Hub(db));
   app.decorate('formatMessage', formatMessage);
   app.decorate('push', null);
+  // Notification simple vers une personne (j'aime, commentaire…). Sans Firebase, ne fait rien.
+  app.decorate('pushEvent', async (userId, data) => {
+    if (!(await pushConfigured())) return 0;
+    return sendPush(db, [userId], { data });
+  });
+  // Nouveau message vers les personnes qui n'ont pas l'application ouverte.
+  app.decorate('pushMessage', async (userIds, msg) => {
+    if (!(await pushConfigured())) return 0;
+    const { rows } = await db.query(
+      `SELECT u.display_name AS sender, c.kind, c.title FROM chats c JOIN users u ON u.id = $2 WHERE c.id = $1`,
+      [msg.chatId, msg.senderId]
+    );
+    const r = rows[0];
+    if (!r) return 0;
+    const title = r.kind === 'group' ? r.title || 'Groupe' : r.sender || 'Nouveau message';
+    const body = msg.kind === 'image' ? 'Photo' : msg.kind === 'voice' ? 'Message vocal' : 'Nouveau message';
+    return sendPush(db, userIds, {
+      data: { type: 'message', chatId: msg.chatId, title, body },
+    });
+  });
   app.decorate('removeMedia', removeMedia);
   await app.register(cors, { origin: true });
   await app.register(multipart, { limits: { fileSize: config.maxUploadMb * 1024 * 1024 } });

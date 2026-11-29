@@ -71,6 +71,7 @@ Environment=TURN_HOST=$IP
 Environment=PUBLIC_URL=https://$DOMAIN
 Environment=MEDIA_DIR=$ROOT/data/media
 Environment=APK_DIR=$ROOT/data/apk
+$([ -f "$ROOT/firebase.json" ] && echo "Environment=FIREBASE_SERVICE_ACCOUNT=$ROOT/firebase.json")
 ExecStart=/usr/bin/node src/index.js
 Restart=always
 RestartSec=3

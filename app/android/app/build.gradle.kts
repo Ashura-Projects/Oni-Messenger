@@ -4,6 +4,12 @@ plugins {
     id("dev.flutter.flutter-gradle-plugin")
 }
 
+// Firebase : la configuration n'est appliquée que lorsque google-services.json est présent, pour que
+// l'application compile et fonctionne aussi avant sa mise en place.
+if (file("google-services.json").exists()) {
+    apply(plugin = "com.google.gms.google-services")
+}
+
 android {
     namespace = "com.ashura.oni_messenger"
     compileSdk = maxOf(37, flutter.compileSdkVersion)  // exigé par certains paquets (appels, scanner…)

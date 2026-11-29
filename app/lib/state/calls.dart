@@ -27,6 +27,12 @@ class Calls extends ChangeNotifier {
   MediaStream? _local;
   Map<String, dynamic>? _pendingOffer;
 
+  /// Décrochage demandé depuis la notification avant que l'offre soit arrivée (application qui
+  /// vient d'être ouverte).
+  bool _wantAccept = false;
+  String _wantPeer = '';
+  Timer? _wantTimer;
+
   /// Candidats réseau reçus avant que la description distante soit posée : on les garde pour plus tard
   /// (les ajouter trop tôt fait échouer la connexion et coupe l'appel).
   final List<RTCIceCandidate> _early = [];
@@ -309,6 +315,13 @@ class Calls extends ChangeNotifier {
     try {
       switch (kind) {
         case 'offer':
+          // Offre renouvelée pour un appel déjà en sonnerie (l'appelé vient de se connecter après
+          // avoir reçu la notification) : on la remplace par la plus fraîche.
+          if (state == CallState.incoming && peer?.id == from) {
+            _pendingOffer = p;
+            if (p['resumed'] == true) _signal(from, {'kind': 'resume'});
+            return;
+          }
           if (state != CallState.idle) {
             _signal(from, {'kind': 'busy'});
             return;
@@ -339,6 +352,21 @@ class Calls extends ChangeNotifier {
           // « Décrocher » soit quasi instantané.
           unawaited(_peer().then((_) {}, onError: (_) {}));
           unawaited(_ensureMic());
+          // Appel reçu alors que l'application était fermée : on demande tout de suite à l'appelant
+          // une offre fraîche (ses candidats réseau ont été perdus pendant l'ouverture).
+          if (p['resumed'] == true) _signal(from, {'kind': 'resume'});
+          if (_wantAccept && (_wantPeer.isEmpty || _wantPeer == from)) {
+            _wantAccept = false;
+            _wantTimer?.cancel();
+            unawaited(accept());
+          }
+        case 'resume':
+          // L'appelé vient de se connecter (application fermée au moment de l'appel) : on renégocie.
+          if (state != CallState.outgoing || peer?.id != from) return;
+          final resumed = await _peer();
+          final fresh = await resumed.createOffer({'offerToReceiveAudio': true, 'iceRestart': true});
+          await resumed.setLocalDescription(fresh);
+          _signal(from, {'kind': 'offer', 'sdp': fresh.sdp, 'name': s.me?.displayName ?? ''});
         case 'answer':
           final pc = _pc;
           if (peer?.id != from || pc == null) return;
@@ -396,6 +424,14 @@ class Calls extends ChangeNotifier {
 
   /// Bouton « Répondre » / « Raccrocher » de la notification d'appel.
   void handleNotificationAction(String action, String peerId) {
+    if (action == 'accept' && state == CallState.idle && peer?.id != peerId) {
+      // L'application vient d'être ouverte par la notification : l'offre arrive dans un instant.
+      _wantAccept = true;
+      _wantPeer = peerId;
+      _wantTimer?.cancel();
+      _wantTimer = Timer(const Duration(seconds: 15), () => _wantAccept = false);
+      return;
+    }
     if (peer?.id != peerId) return;
     if (action == 'accept') {
       if (state == CallState.incoming) unawaited(accept());
@@ -406,6 +442,9 @@ class Calls extends ChangeNotifier {
 
   void _end(String reason) {
     unawaited(Notify.cancelCall());
+    _wantAccept = false;
+    _wantTimer?.cancel();
+    _wantTimer = null;
     _ringTimeout?.cancel();
     _ringTimeout = null;
     _connectTimeout?.cancel();

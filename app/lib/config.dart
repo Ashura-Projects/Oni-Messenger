@@ -2,6 +2,9 @@
 const String kServer = 'https://217-160-249-236.sslip.io';
 const String kWsServer = 'wss://217-160-249-236.sslip.io/ws';
 
+/// Lien de téléchargement de l'application (toujours la dernière version publiée).
+const String kDownloadUrl = '$kServer/apk/oni-messenger.apk';
+
 /// Lien d'invitation (QR code ou partage) : `onimessenger://add/pseudo`.
 String inviteLink(String username) => 'onimessenger://add/$username';
 

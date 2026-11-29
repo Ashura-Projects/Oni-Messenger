@@ -12,6 +12,7 @@ import 'screens/chat_screen.dart';
 import 'screens/home.dart';
 import 'services/keep_alive.dart';
 import 'services/notify.dart';
+import 'services/push.dart';
 import 'services/updater.dart';
 import 'state/calls.dart';
 import 'state/chats_store.dart';
@@ -48,6 +49,22 @@ Future<void> main() async {
     }
   });
   Notify.onCallAction = calls.handleNotificationAction;
+  // Application ouverte par « Répondre » depuis une notification d'appel : l'offre n'est pas encore
+  // arrivée, on la signale pour que le décrochage se fasse dès sa réception.
+  final pending = Notify.pendingAction;
+  if (pending != null) {
+    calls.handleNotificationAction(pending, Notify.pendingPeer);
+    Notify.pendingAction = null;
+  }
+  // Notifications Firebase (elles arrivent même application fermée). Sans configuration, sans effet.
+  unawaited(
+    Push.init((token) async {
+      if (!session.loggedIn) return;
+      try {
+        await session.api.post('/api/push-token', {'token': token});
+      } catch (_) {}
+    }),
+  );
   if (session.loggedIn) unawaited(OniKeepAlive.start());
   runApp(
     MultiProvider(
@@ -96,6 +113,7 @@ class _OniAppState extends State<OniApp> {
         if (s.loggedIn) {
           // Connecté : on garde la réception active même écran éteint ou application fermée.
           OniKeepAlive.start();
+          Push.sync();
           final ctx = appNavigatorKey.currentContext;
           if (ctx != null) Updater.check(ctx);
         } else {

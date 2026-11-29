@@ -140,7 +140,22 @@ class Post {
   final DateTime createdAt;
   final User author;
 
-  Post({required this.id, required this.text, required this.mediaUrl, required this.visibility, required this.createdAt, required this.author});
+  // J'aime et commentaires : modifiés sur place quand on appuie sur les boutons.
+  int likes;
+  bool liked;
+  int comments;
+
+  Post({
+    required this.id,
+    required this.text,
+    required this.mediaUrl,
+    required this.visibility,
+    required this.createdAt,
+    required this.author,
+    this.likes = 0,
+    this.liked = false,
+    this.comments = 0,
+  });
 
   factory Post.fromJson(Map<String, dynamic> j) => Post(
         id: j['id'] as String,
@@ -149,6 +164,9 @@ class Post {
         visibility: j['visibility'] as String? ?? 'public',
         createdAt: DateTime.parse(j['createdAt'] as String).toLocal(),
         author: User.fromJson(j['author'] as Map<String, dynamic>),
+        likes: (j['likes'] as num?)?.toInt() ?? 0,
+        liked: j['liked'] as bool? ?? false,
+        comments: (j['comments'] as num?)?.toInt() ?? 0,
       );
 }
 

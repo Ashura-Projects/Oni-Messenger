@@ -57,7 +57,8 @@ export default async function messages(app) {
     const msg = formatMessage(rows[0]);
     await db.query('UPDATE chat_members SET last_read_id = $1 WHERE chat_id = $2 AND user_id = $3', [msg.id, req.params.id, req.userId]);
     const members = await app.hub.sendToChat(req.params.id, { type: 'message.new', message: msg });
-    app.push?.(members.filter((u) => u !== req.userId && !app.hub.online(u)), msg);
+    // Notification téléphone pour les personnes qui n'ont pas l'application ouverte (Firebase).
+    await app.pushMessage(members.filter((u) => u !== req.userId && !app.hub.online(u)), msg);
     return { message: msg };
   });
 
