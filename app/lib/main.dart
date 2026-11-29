@@ -1,3 +1,6 @@
+import 'dart:isolate';
+import 'dart:ui' show IsolateNameServer;
+
 import 'package:intl/date_symbol_data_local.dart';
 import 'package:intl/intl.dart';
 import 'package:material_ui/material_ui.dart';
@@ -6,6 +9,7 @@ import 'package:provider/provider.dart';
 import 'screens/auth.dart';
 import 'screens/chat_screen.dart';
 import 'screens/home.dart';
+import 'services/keep_alive.dart';
 import 'services/notify.dart';
 import 'services/updater.dart';
 import 'state/calls.dart';
@@ -22,16 +26,30 @@ Future<void> main() async {
   await initializeDateFormatting('fr_FR');
   Intl.defaultLocale = 'fr_FR';
   await Notify.init();
+  final session = Session();
+  final chats = ChatsStore(session);
+  final calls = Calls(session);
   Notify.onOpen = (chatId) {
     appNavigatorKey.currentState?.push(MaterialPageRoute(builder: (_) => ChatScreen(chatId: chatId)));
   };
-  final session = Session();
+  // « Répondre » / « Raccrocher » d'une notification d'appel : Android traite ces boutons dans un
+  // isolate séparé (l'application peut être en arrière-plan) et nous les transmet par ce port.
+  final actions = ReceivePort();
+  IsolateNameServer.registerPortWithName(actions.sendPort, Notify.actionPort);
+  actions.listen((message) {
+    if (message is Map) {
+      final action = message['action'] as String?;
+      final peerId = message['peerId'] as String?;
+      if (action != null && peerId != null && peerId.isNotEmpty) calls.handleNotificationAction(action, peerId);
+    }
+  });
+  Notify.onCallAction = calls.handleNotificationAction;
   runApp(
     MultiProvider(
       providers: [
         ChangeNotifierProvider.value(value: session),
-        ChangeNotifierProvider(create: (_) => ChatsStore(session)),
-        ChangeNotifierProvider(create: (_) => Calls(session)),
+        ChangeNotifierProvider.value(value: chats),
+        ChangeNotifierProvider.value(value: calls),
       ],
       child: OniApp(session: session),
     ),
@@ -71,8 +89,14 @@ class _OniAppState extends State<OniApp> {
     }
     if (!_splash && s.ready) {
       WidgetsBinding.instance.addPostFrameCallback((_) {
-        final ctx = appNavigatorKey.currentContext;
-        if (ctx != null) Updater.check(ctx);
+        if (s.loggedIn) {
+          // Connecté : on garde la réception active même écran éteint ou application fermée.
+          OniKeepAlive.start();
+          final ctx = appNavigatorKey.currentContext;
+          if (ctx != null) Updater.check(ctx);
+        } else {
+          OniKeepAlive.stop();
+        }
       });
     }
     return MaterialApp(

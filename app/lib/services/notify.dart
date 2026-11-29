@@ -1,11 +1,39 @@
+import 'dart:typed_data';
+import 'dart:ui' show IsolateNameServer;
+
 import 'package:flutter_local_notifications/flutter_local_notifications.dart';
 
-/// Notifications du téléphone : un nouveau message reçu hors de la discussion ouverte affiche une
-/// notification ; la toucher ouvre la discussion.
+/// Appui sur « Répondre » / « Raccrocher » alors que l'application est en arrière-plan : Android
+/// exécute ce code dans un isolate séparé, qui transmet l'action à l'application par un port.
+@pragma('vm:entry-point')
+void notificationActionBackground(NotificationResponse response) {
+  final port = IsolateNameServer.lookupPortByName(Notify.actionPort);
+  port?.send({'action': response.actionId, 'peerId': _peerOf(response.payload)});
+}
+
+String _peerOf(String? payload) => (payload ?? '').replaceFirst('call:', '');
+
+/// Notifications du téléphone : messages avec compteur de non-lus, et appels entrants comme un
+/// appel de téléphone (plein écran si verrouillé, bandeau avec « Répondre » / « Raccrocher » sinon).
 class Notify {
   static final _plugin = FlutterLocalNotificationsPlugin();
   static bool _ready = false;
+
+  /// Port qui reçoit les boutons d'appel depuis l'isolate des notifications.
+  static const actionPort = 'oni.call.actions';
+
+  /// Toucher une notification de message : ouvre la discussion.
   static void Function(String chatId)? onOpen;
+
+  /// Bouton d'une notification d'appel : 'accept' ou 'decline' avec l'identifiant de l'appelant.
+  static void Function(String action, String peerId)? onCallAction;
+
+  static const _msgChannel = 'messages';
+  static const _summaryChannel = 'messages_resume';
+  static const _callChannel = 'appels_v1';
+  static const _group = 'oni_messages';
+  static const _summaryId = 7001;
+  static const _callId = 7002;
 
   static Future<void> init() async {
     if (_ready) return;
@@ -17,29 +45,84 @@ class Notify {
       await _plugin.initialize(
         settings: settings,
         onDidReceiveNotificationResponse: (response) {
-          final chatId = response.payload;
-          if (chatId != null && chatId.isNotEmpty) onOpen?.call(chatId);
+          final action = response.actionId;
+          if (action != null && action.isNotEmpty) {
+            onCallAction?.call(action, _peerOf(response.payload));
+            return;
+          }
+          final payload = response.payload ?? '';
+          if (payload.startsWith('call:')) return; // l'écran d'appel s'ouvre tout seul
+          if (payload.isNotEmpty) onOpen?.call(payload);
         },
+        onDidReceiveBackgroundNotificationResponse: notificationActionBackground,
       );
       // Android 13+ : l'utilisateur doit autoriser les notifications (une seule fois).
-      await _plugin.resolvePlatformSpecificImplementation<AndroidFlutterLocalNotificationsPlugin>()?.requestNotificationsPermission();
+      final android = _plugin.resolvePlatformSpecificImplementation<AndroidFlutterLocalNotificationsPlugin>();
+      await android?.requestNotificationsPermission();
+      // Les canaux sont créés ici : leur son et leur importance sont figés à la première création.
+      await android?.createNotificationChannel(
+        const AndroidNotificationChannel(
+          _msgChannel,
+          'Messages',
+          description: 'Nouveaux messages reçus',
+          importance: Importance.high,
+          playSound: true,
+          enableVibration: true,
+        ),
+      );
+      await android?.createNotificationChannel(
+        const AndroidNotificationChannel(
+          _summaryChannel,
+          'Résumé des messages',
+          description: 'Nombre total de messages non lus',
+          importance: Importance.low,
+          playSound: false,
+          enableVibration: false,
+        ),
+      );
+      await android?.createNotificationChannel(
+        AndroidNotificationChannel(
+          _callChannel,
+          'Appels entrants',
+          description: 'Sonnerie des appels entrants',
+          importance: Importance.max,
+          playSound: true,
+          sound: const RawResourceAndroidNotificationSound('sonnerie'),
+          enableVibration: true,
+          vibrationPattern: Int64List.fromList([0, 900, 700, 900, 700]),
+          audioAttributesUsage: AudioAttributesUsage.notificationRingtone,
+          showBadge: false,
+        ),
+      );
     } catch (_) {
       /* plateforme sans notifications : l'application continue normalement */
     }
   }
 
-  static Future<void> message({required String chatId, required String title, required String body}) async {
+  /// Nouveau message : une notification par discussion, plus le résumé avec le nombre total de
+  /// messages non lus (« 10 messages non lus · 3 discussions »).
+  static Future<void> message({
+    required String chatId,
+    required String title,
+    required String body,
+    int unread = 1,
+    int total = 0,
+    int chats = 0,
+  }) async {
     try {
       await init();
-      const details = NotificationDetails(
+      final details = NotificationDetails(
         android: AndroidNotificationDetails(
-          'messages',
+          _msgChannel,
           'Messages',
           channelDescription: 'Nouveaux messages reçus',
           importance: Importance.high,
           priority: Priority.high,
           category: AndroidNotificationCategory.message,
-          styleInformation: BigTextStyleInformation(''),
+          groupKey: _group,
+          groupAlertBehavior: GroupAlertBehavior.children,
+          styleInformation: BigTextStyleInformation(body),
+          number: unread,
         ),
       );
       // Un identifiant par discussion : la notification se met à jour au lieu de s'empiler.
@@ -50,9 +133,97 @@ class Notify {
         notificationDetails: details,
         payload: chatId,
       );
+      await summary(total: total, chats: chats);
     } catch (_) {
       /* notifications refusées ou indisponibles : on n'empêche pas l'application de fonctionner */
     }
+  }
+
+  /// Résumé groupé de toutes les discussions, avec le compteur de non-lus. Disparaît à zéro.
+  static Future<void> summary({required int total, required int chats}) async {
+    try {
+      await init();
+      if (total <= 0) {
+        await _plugin.cancel(id: _summaryId);
+        return;
+      }
+      final un = total > 1 ? 's' : '';
+      final text = chats > 1 ? '$total messages non lus · $chats discussions' : '$total message$un non lu$un';
+      final details = NotificationDetails(
+        android: AndroidNotificationDetails(
+          _summaryChannel,
+          'Résumé des messages',
+          channelDescription: 'Nombre total de messages non lus',
+          importance: Importance.low,
+          priority: Priority.low,
+          groupKey: _group,
+          setAsGroupSummary: true,
+          groupAlertBehavior: GroupAlertBehavior.children,
+          playSound: false,
+          enableVibration: false,
+          onlyAlertOnce: true,
+          styleInformation: BigTextStyleInformation(text),
+          number: total,
+        ),
+      );
+      await _plugin.show(
+        id: _summaryId,
+        title: 'Oni-Messenger',
+        body: text,
+        notificationDetails: details,
+        payload: '',
+      );
+    } catch (_) {}
+  }
+
+  /// Appel entrant : plein écran si le téléphone est verrouillé ou en veille, bandeau avec
+  /// « Répondre » / « Raccrocher » si une autre application est ouverte. La sonnerie boucle.
+  static Future<void> incomingCall({required String peerId, required String name, bool video = false}) async {
+    try {
+      await init();
+      final action = video ? 'Appel vidéo entrant' : 'Appel audio entrant';
+      final details = NotificationDetails(
+        android: AndroidNotificationDetails(
+          _callChannel,
+          'Appels entrants',
+          channelDescription: 'Sonnerie des appels entrants',
+          importance: Importance.max,
+          priority: Priority.max,
+          category: AndroidNotificationCategory.call,
+          fullScreenIntent: true,
+          ongoing: true,
+          autoCancel: false,
+          playSound: true,
+          sound: const RawResourceAndroidNotificationSound('sonnerie'),
+          enableVibration: true,
+          vibrationPattern: Int64List.fromList([0, 900, 700, 900, 700]),
+          audioAttributesUsage: AudioAttributesUsage.notificationRingtone,
+          visibility: NotificationVisibility.public,
+          ticker: action,
+          styleInformation: BigTextStyleInformation(action),
+          // FLAG_INSISTENT : la sonnerie se répète jusqu'à la réponse ou le refus.
+          additionalFlags: Int32List.fromList([4]),
+          actions: const [
+            AndroidNotificationAction('decline', 'Raccrocher', showsUserInterface: false, cancelNotification: true),
+            AndroidNotificationAction('accept', 'Répondre', showsUserInterface: false, cancelNotification: true),
+          ],
+        ),
+      );
+      await _plugin.show(
+        id: _callId,
+        title: name.isEmpty ? 'Appel entrant' : name,
+        body: action,
+        notificationDetails: details,
+        payload: 'call:$peerId',
+      );
+    } catch (_) {}
+  }
+
+  /// Arrête la sonnerie (réponse, refus, appel manqué ou terminé).
+  static Future<void> cancelCall() async {
+    try {
+      await _plugin.cancel(id: _callId);
+    } catch (_) {}
   }
 
   static Future<void> cancel(String chatId) async {

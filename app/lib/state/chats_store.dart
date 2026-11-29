@@ -293,9 +293,15 @@ class ChatsStore extends ChangeNotifier {
     m.mediaKey = c['mk'] as String?;
   }
 
+  /// Met à jour le résumé des notifications (« 10 messages non lus · 3 discussions »).
+  void _refreshSummary() {
+    unawaited(Notify.summary(total: totalUnread, chats: chats.where((c) => c.unread > 0).length));
+  }
+
   Future<void> openChat(String id) async {
     openChatId = id;
     unawaited(Notify.cancel(id));
+    _refreshSummary();
     final r = await s.api.get('/api/chats/$id/messages?limit=80');
     final list = <Message>[];
     for (final e in r['messages'] as List) {
@@ -337,6 +343,7 @@ class ChatsStore extends ChangeNotifier {
     final c = chat(id);
     if (c != null) c.unread = 0;
     notifyListeners();
+    _refreshSummary();
   }
 
   /// Enregistre un message envoyé par ce téléphone : il apparaît tout de suite, même si l'événement
@@ -477,6 +484,9 @@ class ChatsStore extends ChangeNotifier {
               chatId: m.chatId,
               title: c == null ? 'Nouveau message' : (c.isGroup ? '${c.title} · $name' : c.title),
               body: _previewOf(m),
+              unread: c?.unread ?? 1,
+              total: totalUnread,
+              chats: chats.where((x) => x.unread > 0).length,
             ),
           );
         }

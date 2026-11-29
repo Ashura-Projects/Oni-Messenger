@@ -5,6 +5,7 @@ import 'package:flutter_webrtc/flutter_webrtc.dart';
 import 'package:permission_handler/permission_handler.dart';
 
 import '../models.dart';
+import '../services/notify.dart';
 import 'session.dart';
 
 enum CallState { idle, outgoing, incoming, active }
@@ -247,6 +248,7 @@ class Calls extends ChangeNotifier {
     if (state != CallState.incoming || connecting) return;
     final offer = _pendingOffer;
     if (offer == null) return;
+    unawaited(Notify.cancelCall()); // la sonnerie s'arrête dès qu'on décroche
     connecting = true;
     status = 'Connexion…';
     notifyListeners();
@@ -330,6 +332,14 @@ class Calls extends ChangeNotifier {
             }
           });
           notifyListeners();
+          // Sonnerie et écran d'appel même application fermée : plein écran si le téléphone est
+          // verrouillé, bandeau avec « Répondre » / « Raccrocher » si une autre application est ouverte.
+          unawaited(
+            Notify.incomingCall(
+              peerId: from,
+              name: (peer?.displayName.isNotEmpty ?? false) ? peer!.displayName : (p['name'] as String? ?? 'Appel entrant'),
+            ),
+          );
           // Pendant la sonnerie : on prépare la connexion et on demande le micro pour que
           // « Décrocher » soit quasi instantané.
           unawaited(_peer().then((_) {}, onError: (_) {}));
@@ -370,7 +380,18 @@ class Calls extends ChangeNotifier {
     }
   }
 
+  /// Bouton « Répondre » / « Raccrocher » de la notification d'appel.
+  void handleNotificationAction(String action, String peerId) {
+    if (peer?.id != peerId) return;
+    if (action == 'accept') {
+      if (state == CallState.incoming) unawaited(accept());
+    } else if (action == 'decline' || action == 'hangup') {
+      hangup(reason: 'Appel refusé.');
+    }
+  }
+
   void _end(String reason) {
+    unawaited(Notify.cancelCall());
     _ringTimeout?.cancel();
     _ringTimeout = null;
     _connectTimeout?.cancel();
