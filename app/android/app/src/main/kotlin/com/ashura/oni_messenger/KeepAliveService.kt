@@ -48,7 +48,8 @@ class KeepAliveService : Service() {
         val notification: Notification = builder
             .setContentTitle("Oni-Messenger")
             .setContentText("Connecté : appels et messages arrivent")
-            .setSmallIcon(R.mipmap.ic_launcher)
+            // Silhouette blanche : un PNG de lanceur s'affiche en carré blanc (Xiaomi/MIUI).
+            .setSmallIcon(R.drawable.ic_notification)
             .setOngoing(true)
             .build()
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {

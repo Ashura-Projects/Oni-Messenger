@@ -11,6 +11,7 @@ import 'screens/auth.dart';
 import 'screens/chat_screen.dart';
 import 'screens/home.dart';
 import 'services/keep_alive.dart';
+import 'services/nav.dart';
 import 'services/notify.dart';
 import 'services/push.dart';
 import 'services/updater.dart';
@@ -18,9 +19,6 @@ import 'state/calls.dart';
 import 'state/chats_store.dart';
 import 'state/session.dart';
 import 'widgets/common.dart';
-
-/// Navigation globale : permet d'ouvrir une discussion depuis une notification, même lancée en arrière-plan.
-final GlobalKey<NavigatorState> appNavigatorKey = GlobalKey<NavigatorState>();
 
 /// Oni-Messenger — messagerie chiffrée, groupes, publications et stories. Projet d'Ashura.
 Future<void> main() async {
@@ -49,6 +47,17 @@ Future<void> main() async {
     }
   });
   Notify.onCallAction = calls.handleNotificationAction;
+  // Toucher une notification d'appel (ou l'appel en cours) ouvre l'appel en pleine page.
+  Notify.onCallOpen = CallRoute.open;
+  // Un appel, entrant ou sortant, s'affiche même si l'application est sur un autre écran.
+  calls.addListener(() {
+    if (calls.state != CallState.idle) CallRoute.open();
+  });
+  WidgetsBinding.instance.addPostFrameCallback((_) {
+    // Notification d'appel touchée alors que l'appel sonnait déjà : on l'affiche en pleine page.
+    if (calls.state != CallState.idle) CallRoute.open();
+    Notify.pendingCallOpen = false;
+  });
   // Application ouverte par « Répondre » depuis une notification d'appel : l'offre n'est pas encore
   // arrivée, on la signale pour que le décrochage se fasse dès sa réception.
   final pending = Notify.pendingAction;

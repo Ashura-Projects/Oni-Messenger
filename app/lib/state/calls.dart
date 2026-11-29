@@ -1,10 +1,13 @@
 import 'dart:async';
+import 'dart:typed_data';
 
 import 'package:flutter/foundation.dart';
+import 'package:flutter/widgets.dart';
 import 'package:flutter_webrtc/flutter_webrtc.dart';
 import 'package:permission_handler/permission_handler.dart';
 
 import '../models.dart';
+import '../services/nav.dart';
 import '../services/notify.dart';
 import 'session.dart';
 
@@ -12,12 +15,19 @@ enum CallState { idle, outgoing, incoming, active }
 
 /// Appels audio (WebRTC) entre deux personnes. La signalisation (offre, réponse, candidats) passe par la
 /// connexion temps réel ; le son passe en direct, ou par le relais TURN du serveur si les réseaux bloquent.
-class Calls extends ChangeNotifier {
+class Calls extends ChangeNotifier with WidgetsBindingObserver {
   final Session s;
   CallState state = CallState.idle;
   User? peer;
   bool muted = false;
   bool speaker = false;
+
+  /// L'application est-elle visible ? La notification d'appel en cours ne s'affiche qu'en dehors.
+  bool _appVisible = true;
+
+  /// Photo de l'interlocuteur, gardée pour la notification d'appel en cours.
+  Uint8List? _avatar;
+  bool _avatarTried = false;
 
   /// Décrochage en cours : les appuis suivants sont ignorés et l'écran affiche une progression.
   bool connecting = false;
@@ -45,20 +55,63 @@ class Calls extends ChangeNotifier {
   int _gen = 0;
 
   Calls(this.s) {
+    final lifecycle = WidgetsBinding.instance.lifecycleState;
+    _appVisible = lifecycle == null || lifecycle == AppLifecycleState.resumed;
     _sub = s.rt.events.listen((ev) {
       if (ev['type'] != 'call') return;
       final payload = ev['payload'];
       if (payload is Map<String, dynamic>) unawaited(_onSignal(ev['from'] as String, payload));
     });
+    WidgetsBinding.instance.addObserver(this);
   }
 
   @override
   void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
     _sub?.cancel();
     _ringTimeout?.cancel();
     _connectTimeout?.cancel();
+    unawaited(Notify.cancelActiveCall());
     unawaited(_reset());
     super.dispose();
+  }
+
+  /// Passage en arrière-plan / retour à l'écran : l'appel garde une notification avec sa durée
+  /// tant que l'application n'est pas affichée, et reprend le plein écran quand on y revient.
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState st) {
+    _appVisible = st == AppLifecycleState.resumed;
+    if (_appVisible && state != CallState.idle) CallRoute.open();
+    unawaited(_syncCallNotification());
+  }
+
+  /// Notification « appel en cours » : photo, durée (chronomètre) et bouton « Raccrocher », hors de
+  /// l'application. Toucher la notification ramène l'appel en pleine page.
+  Future<void> _syncCallNotification() async {
+    final p = peer;
+    if (_appVisible || p == null || state == CallState.idle) {
+      await Notify.cancelActiveCall();
+      return;
+    }
+    if (state != CallState.active) return; // sonnerie ou appel sortant : notification déjà affichée
+    if (_avatar == null && !_avatarTried) {
+      _avatarTried = true;
+      final url = p.avatarUrl;
+      if (url.isNotEmpty) {
+        try {
+          _avatar = await s.api.download(url);
+        } catch (_) {
+          /* photo indisponible : la notification s'affiche sans */
+        }
+      }
+    }
+    await Notify.activeCall(
+      peerId: p.id,
+      name: p.displayName,
+      username: p.username,
+      avatar: _avatar,
+      since: startedAt ?? DateTime.now(),
+    );
   }
 
   bool _signal(String to, Map<String, dynamic> payload) => s.rt.send({'type': 'call', 'to': to, 'payload': payload});
@@ -137,6 +190,7 @@ class Calls extends ChangeNotifier {
         startedAt ??= DateTime.now();
         status = '';
         notifyListeners();
+        unawaited(_syncCallNotification());
       } else if (st == RTCPeerConnectionState.RTCPeerConnectionStateFailed) {
         _end('Connexion perdue.');
       }
@@ -411,6 +465,10 @@ class Calls extends ChangeNotifier {
     if (url.isNotEmpty) {
       try {
         photo = await s.api.download(url);
+        if (photo != null) {
+          _avatar = photo; // déjà téléchargée : la notification d'appel en cours la réutilise
+          _avatarTried = true;
+        }
       } catch (_) {
         /* photo indisponible : la notification s'affiche sans */
       }
@@ -422,26 +480,38 @@ class Calls extends ChangeNotifier {
     await Notify.incomingCall(peerId: from, name: name, username: u?.username ?? '', avatar: photo);
   }
 
-  /// Bouton « Répondre » / « Raccrocher » de la notification d'appel.
+  /// Bouton « Répondre » / « Raccrocher » d'une notification d'appel, ou de la notification
+  /// d'appel en cours.
   void handleNotificationAction(String action, String peerId) {
-    if (action == 'accept' && state == CallState.idle && peer?.id != peerId) {
-      // L'application vient d'être ouverte par la notification : l'offre arrive dans un instant.
-      _wantAccept = true;
-      _wantPeer = peerId;
-      _wantTimer?.cancel();
-      _wantTimer = Timer(const Duration(seconds: 15), () => _wantAccept = false);
+    if (action == 'decline' || action == 'hangup') {
+      if (state != CallState.idle && (peer == null || peer?.id == peerId)) {
+        hangup(reason: 'Appel refusé.');
+      } else if (state == CallState.idle) {
+        // Notification d'un appel déjà terminé : on la retire, rien d'autre à faire.
+        _wantAccept = false;
+        _wantTimer?.cancel();
+        unawaited(Notify.cancelCall());
+      }
       return;
     }
-    if (peer?.id != peerId) return;
-    if (action == 'accept') {
-      if (state == CallState.incoming) unawaited(accept());
-    } else if (action == 'decline' || action == 'hangup') {
-      hangup(reason: 'Appel refusé.');
+    if (action != 'accept') return;
+    if (state == CallState.incoming && peer?.id == peerId) {
+      unawaited(accept());
+      return;
     }
+    // L'offre n'est pas encore arrivée (application qui vient d'être ouverte par « Répondre ») :
+    // on décrochera dès sa réception, sans perdre l'appui.
+    _wantAccept = true;
+    _wantPeer = peerId;
+    _wantTimer?.cancel();
+    _wantTimer = Timer(const Duration(seconds: 20), () => _wantAccept = false);
   }
 
   void _end(String reason) {
     unawaited(Notify.cancelCall());
+    unawaited(Notify.cancelActiveCall());
+    _avatar = null;
+    _avatarTried = false;
     _wantAccept = false;
     _wantTimer?.cancel();
     _wantTimer = null;
