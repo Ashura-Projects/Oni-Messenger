@@ -54,7 +54,8 @@ export async function buildApp(db, opts = {}) {
   await app.register(fstatic, { root: path.resolve(config.mediaDir), prefix: '/media/', decorateReply: false });
   await app.register(fstatic, { root: path.resolve(config.apkDir), prefix: '/apk/', decorateReply: false });
   requireAuth(app);
-  app.get('/health', { config: { public: true } }, async () => ({ ok: true, name: 'oni-messenger' }));
+  // État du serveur, et si les notifications poussées (clé Firebase) sont actives.
+  app.get('/health', { config: { public: true } }, async () => ({ ok: true, name: 'oni-messenger', push: await pushConfigured() }));
   // Dernière version de l'application (mise à jour depuis le VPS) : apk/latest.json écrit par GitHub Actions.
   app.get('/api/app/version', { config: { public: true } }, async () => {
     try {

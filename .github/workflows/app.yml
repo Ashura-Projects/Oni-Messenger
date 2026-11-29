@@ -44,6 +44,16 @@ jobs:
           test -f "$RUNNER_TEMP/oni.jks"
           echo "ONI_KEY_PASS=$(sshpass -e ssh $OPTS "$USER@$HOST" cat /opt/oni/keystore.pass)" >> "$GITHUB_ENV"
           echo "ONI_KEYSTORE=$RUNNER_TEMP/oni.jks" >> "$GITHUB_ENV"
+      - name: Clé Firebase côté serveur (notifications poussées)
+        env:
+          FIREBASE_KEY: ${{ secrets.FIREBASE_SERVICE_ACCOUNT }}
+        run: |
+          if [ -z "$FIREBASE_KEY" ]; then echo "Pas de clé Firebase enregistrée : notifications poussées désactivées."; exit 0; fi
+          OPTS="-o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o ConnectTimeout=20"
+          printf '%s' "$FIREBASE_KEY" > "$RUNNER_TEMP/firebase.json"
+          sshpass -e scp $OPTS "$RUNNER_TEMP/firebase.json" "$USER@$HOST:/opt/oni/firebase.json"
+          sshpass -e ssh $OPTS "$USER@$HOST" "chmod 600 /opt/oni/firebase.json && mkdir -p /etc/systemd/system/oni-api.service.d && printf '[Service]\nEnvironment=FIREBASE_SERVICE_ACCOUNT=/opt/oni/firebase.json\n' > /etc/systemd/system/oni-api.service.d/firebase.conf && systemctl daemon-reload && systemctl restart oni-api"
+          echo "Clé Firebase installée sur le serveur."
       - name: Construction de l'APK
         working-directory: app
         run: |
