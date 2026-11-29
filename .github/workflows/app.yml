@@ -47,11 +47,18 @@ jobs:
       - name: Construction de l'APK
         working-directory: app
         run: |
+          set -o pipefail
           CODE=$((100 + ${{ github.run_number }}))
           echo "CODE=$CODE" >> "$GITHUB_ENV"
           echo "NAME=1.0.${{ github.run_number }}" >> "$GITHUB_ENV"
-          flutter build apk --release --build-number=$CODE --build-name=1.0.${{ github.run_number }}
+          flutter build apk --release --build-number=$CODE --build-name=1.0.${{ github.run_number }} 2>&1 | tee "$RUNNER_TEMP/build.log"
           cp build/app/outputs/flutter-apk/app-release.apk "$RUNNER_TEMP/oni-messenger.apk"
+      - name: Journal de construction (en cas d'échec)
+        if: failure()
+        run: |
+          OPTS="-o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o ConnectTimeout=20"
+          tail -n 250 "$RUNNER_TEMP/build.log" > /tmp/build-error.txt 2>/dev/null || echo "(pas de journal)" > /tmp/build-error.txt
+          sshpass -e scp $OPTS /tmp/build-error.txt "$USER@$HOST:/opt/oni/data/apk/last-build-error.txt" || true
       - name: Mise en ligne sur le VPS (l'application propose la mise à jour)
         run: |
           OPTS="-o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o ConnectTimeout=20"
