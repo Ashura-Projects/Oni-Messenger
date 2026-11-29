@@ -96,7 +96,7 @@ async function turnStatus() {
     loopback: { tcp: loopTcp, udp: loopUdp },
     depuisLeServeur: { tcp: pubTcp, udp: pubUdp },
     adresses: addresses.slice(0, 6),
-    relayPorts: '50000-65535/udp',
+    relayPorts: '49201-65000/udp',
   };
 }
 

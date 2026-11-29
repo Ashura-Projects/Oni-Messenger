@@ -87,17 +87,18 @@ UNIT
 PRIV_IP="$(ip -4 route get 1.1.1.1 2>/dev/null | awk '{for (i=1;i<=NF;i++) if ($i=="src") print $(i+1)}' | head -1)"
 EXTERNAL_IP="external-ip=$IP"
 if [ -n "$PRIV_IP" ] && [ "$PRIV_IP" != "$IP" ]; then EXTERNAL_IP="external-ip=$IP/$PRIV_IP"; fi
-# Plage de ports du relais : un appel relayé occupe 2 ports, donc 50000-65535 (~15 500 ports)
-# permet plusieurs milliers d'appels simultanés au lieu d'une vingtaine. Les ports éphémères du
-# système sont réduits pour qu'ils ne recouvrent jamais cette plage (sinon coturn ne peut plus
-# réserver un port déjà pris par une connexion sortante).
-echo 'net.ipv4.ip_local_port_range = 32768 49999' > /etc/sysctl.d/99-oni-coturn.conf
+# Plage de ports du relais : un appel relayé occupe 2 ports, donc 49201-65000 (~15 800 ports)
+# permet plusieurs milliers d'appels simultanés au lieu d'une vingtaine. Ces bornes correspondent
+# exactement à ce que le pare-feu IONOS accepte (49201-65000). Les ports éphémères du système sont
+# ramenés sous 49201 pour ne jamais recouvrir la plage (sinon coturn ne peut plus réserver un port
+# déjà pris par une connexion sortante).
+echo 'net.ipv4.ip_local_port_range = 32768 49200' > /etc/sysctl.d/99-oni-coturn.conf
 sysctl -q -p /etc/sysctl.d/99-oni-coturn.conf
 
 cat > /etc/turnserver.conf <<TURN
 listening-port=3478
-min-port=50000
-max-port=65535
+min-port=49201
+max-port=65000
 use-auth-secret
 static-auth-secret=$TURN_SECRET
 realm=$DOMAIN
@@ -124,7 +125,7 @@ fi
 
 # 8. Pare-feu local (ufw), s'il est actif
 if command -v ufw >/dev/null 2>&1 && ufw status | grep -q "Status: active"; then
-  ufw allow 22/tcp; ufw allow 80/tcp; ufw allow 443/tcp; ufw allow 3478; ufw allow 50000:65535/udp
+  ufw allow 22/tcp; ufw allow 80/tcp; ufw allow 443/tcp; ufw allow 3478; ufw allow 49201:65000/udp
 fi
 
 systemctl daemon-reload
@@ -148,6 +149,6 @@ if ! ss -lntu 2>/dev/null | grep -q ':3478 '; then
 fi
 systemctl is-active coturn || true
 ss -lntu 2>/dev/null | grep -E ':(3478) ' >&2 || echo "ATTENTION : coturn ne répond pas sur 3478/tcp+udp (pare-feu IONOS ?)" >&2
-echo "Relais d'appels : ports UDP 50000-65535 à ouvrir dans le pare-feu IONOS (en plus de 3478)." >&2
+echo "Relais d'appels : ports UDP 49201-65000 à ouvrir dans le pare-feu IONOS (en plus de 3478)." >&2
 
 echo "Oni-Messenger en ligne : https://$DOMAIN"
