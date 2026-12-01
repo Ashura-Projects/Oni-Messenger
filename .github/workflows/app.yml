@@ -34,16 +34,18 @@ jobs:
           flutter analyze --no-fatal-infos
           flutter test
       - name: Clé de signature (gardée sur le VPS)
+        continue-on-error: true
         run: |
           sudo apt-get install -y -q sshpass >/dev/null
-          OPTS="-o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o ConnectTimeout=20"
-          for i in $(seq 1 20); do  # la clé est créée par le premier déploiement du serveur
-            sshpass -e scp $OPTS "$USER@$HOST:/opt/oni/keystore.jks" "$RUNNER_TEMP/oni.jks" && break
-            echo "Clé pas encore prête, nouvel essai dans 30 s…"; sleep 30
-          done
-          test -f "$RUNNER_TEMP/oni.jks"
-          echo "ONI_KEY_PASS=$(sshpass -e ssh $OPTS "$USER@$HOST" cat /opt/oni/keystore.pass)" >> "$GITHUB_ENV"
-          echo "ONI_KEYSTORE=$RUNNER_TEMP/oni.jks" >> "$GITHUB_ENV"
+          OPTS="-o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o ConnectTimeout=8 -o NumberOfPasswordPrompts=1"
+          if timeout 40 sshpass -e scp $OPTS "$USER@$HOST:/opt/oni/keystore.jks" "$RUNNER_TEMP/oni.jks" 2>/dev/null; then
+            echo "Clé de signature récupérée depuis le VPS."
+            PASS=$(timeout 30 sshpass -e ssh $OPTS "$USER@$HOST" cat /opt/oni/keystore.pass 2>/dev/null || true)
+            [ -n "$PASS" ] && echo "ONI_KEY_PASS=$PASS" >> "$GITHUB_ENV"
+            echo "ONI_KEYSTORE=$RUNNER_TEMP/oni.jks" >> "$GITHUB_ENV"
+          else
+            echo "VPS injoignable : l'APK sera signée avec la clé de développement."
+          fi
       - name: Clé Firebase côté serveur (notifications poussées)
         env:
           FIREBASE_KEY: ${{ secrets.FIREBASE_SERVICE_ACCOUNT }}
@@ -70,13 +72,22 @@ jobs:
           tail -n 250 "$RUNNER_TEMP/build.log" > /tmp/build-error.txt 2>/dev/null || echo "(pas de journal)" > /tmp/build-error.txt
           sshpass -e scp $OPTS /tmp/build-error.txt "$USER@$HOST:/opt/oni/data/apk/last-build-error.txt" || true
       - name: Mise en ligne sur le VPS (l'application propose la mise à jour)
+        continue-on-error: true
         run: |
-          OPTS="-o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o ConnectTimeout=20"
+          OPTS="-o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o ConnectTimeout=8 -o NumberOfPasswordPrompts=1"
           NOTES=$(git log -1 --format=%s | head -c 300 | sed 's/"/\\"/g')
           printf '{"versionCode": %s, "versionName": "%s", "notes": "%s", "url": "/apk/oni-%s.apk"}\n' "$CODE" "$NAME" "$NOTES" "$CODE" > "$RUNNER_TEMP/latest.json"
           sshpass -e scp $OPTS "$RUNNER_TEMP/oni-messenger.apk" "$USER@$HOST:/opt/oni/data/apk/oni-$CODE.apk"
           sshpass -e scp $OPTS "$RUNNER_TEMP/latest.json" "$USER@$HOST:/opt/oni/data/apk/latest.json"
           sshpass -e ssh $OPTS "$USER@$HOST" "cp /opt/oni/data/apk/oni-$CODE.apk /opt/oni/data/apk/oni-messenger.apk; ls -t /opt/oni/data/apk/oni-[0-9]*.apk | tail -n +4 | xargs -r rm"
+      - name: Artefact APK
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: oni-apk
+          path: ${{ runner.temp }}/oni-messenger.apk
+          if-no-files-found: warn
+
       - name: Copie sur GitHub (release « apk »)
         env:
           GH_TOKEN: ${{ github.token }}
