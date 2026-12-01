@@ -47,6 +47,7 @@ jobs:
             echo "VPS injoignable : l'APK sera signée avec la clé de développement."
           fi
       - name: Clé Firebase côté serveur (notifications poussées)
+        continue-on-error: true
         env:
           FIREBASE_KEY: ${{ secrets.FIREBASE_SERVICE_ACCOUNT }}
         run: |
