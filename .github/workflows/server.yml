@@ -42,7 +42,19 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: 22
+      - name: Le VPS répond-il ?
+        id: vps
+        env:
+          HOST: ${{ secrets.VPS_HOST }}
+        run: |
+          if timeout 10 bash -c "cat < /dev/null > /dev/tcp/$HOST/22" 2>/dev/null; then
+            echo "up=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "up=false" >> "$GITHUB_OUTPUT"
+            echo "::warning::VPS $HOST injoignable (panne IONOS ?) : déploiement et vérification ignorés, le code est prêt."
+          fi
       - name: Envoi sur le VPS et installation
+        if: steps.vps.outputs.up == 'true'
         env:
           HOST: ${{ secrets.VPS_HOST }}
           USER: ${{ secrets.VPS_USER }}
@@ -55,6 +67,7 @@ jobs:
           sshpass -e scp $OPTS /tmp/oni.tgz "$USER@$HOST:/tmp/oni.tgz"
           sshpass -e ssh $OPTS "$USER@$HOST" "rm -rf /opt/oni/src && mkdir -p /opt/oni/src && tar -xzf /tmp/oni.tgz -C /opt/oni/src && bash /opt/oni/src/deploy/install.sh $HOST"
       - name: Vérification depuis Internet
+        if: steps.vps.outputs.up == 'true'
         run: |
           D="$(echo '${{ secrets.VPS_HOST }}' | tr . -).sslip.io"
           for i in $(seq 1 20); do curl -fsS "https://$D/health" && exit 0; sleep 6; done

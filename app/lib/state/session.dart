@@ -34,13 +34,9 @@ class Session extends ChangeNotifier {
     notifyListeners();
   }
 
-  Future<void> login(String username, String password) async {
-    final r = await api.post('/api/login', {'username': username, 'password': password});
-    await _afterAuth(r);
-  }
-
-  Future<void> register(String username, String displayName, String password) async {
-    final r = await api.post('/api/register', {'username': username, 'displayName': displayName, 'password': password});
+  /// Connexion avec le compte du site Ashura (pseudo ou email) : un seul compte pour toutes les apps.
+  Future<void> login(String login, String password) async {
+    final r = await api.post('/api/login', {'login': login, 'password': password});
     await _afterAuth(r);
   }
 
@@ -83,6 +79,12 @@ class Session extends ChangeNotifier {
 
   Future<void> logout() async {
     rt.close();
+    // Ferme aussi la session côté site (le jeton y est supprimé) ; sans réseau, la session locale suffit.
+    try {
+      await api.post('/api/logout');
+    } catch (_) {
+      /* hors ligne */
+    }
     await _store.delete(key: 'token');
     api.token = null;
     me = null;

@@ -69,6 +69,8 @@ Environment=JWT_SECRET=$JWT_SECRET
 Environment=TURN_SECRET=$TURN_SECRET
 Environment=TURN_HOST=$IP
 Environment=PUBLIC_URL=https://$DOMAIN
+# Comptes uniques : la connexion se fait avec le compte du site Ashura.
+Environment=SITE_API_URL=${SITE_API_URL:-https://ashura-project.com}
 Environment=MEDIA_DIR=$ROOT/data/media
 Environment=APK_DIR=$ROOT/data/apk
 $([ -f "$ROOT/firebase.json" ] && echo "Environment=FIREBASE_SERVICE_ACCOUNT=$ROOT/firebase.json")

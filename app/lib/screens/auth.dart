@@ -3,6 +3,7 @@ import 'package:provider/provider.dart';
 
 import '../state/session.dart';
 import '../widgets/common.dart';
+import '../config.dart';
 
 /// Écran de démarrage : logo d'Ashura, puis le masque d'Oni-Messenger.
 class SplashScreen extends StatelessWidget {
@@ -24,7 +25,7 @@ class SplashScreen extends StatelessWidget {
   }
 }
 
-/// Connexion ou création de compte.
+/// Connexion avec le compte Ashura (unique, commun à toutes les applications).
 class AuthScreen extends StatefulWidget {
   const AuthScreen({super.key});
 
@@ -33,22 +34,14 @@ class AuthScreen extends StatefulWidget {
 }
 
 class _AuthScreenState extends State<AuthScreen> {
-  bool _register = false;
   bool _busy = false;
   final _user = TextEditingController();
-  final _name = TextEditingController();
   final _pass = TextEditingController();
 
   Future<void> _go() async {
     setState(() => _busy = true);
     final s = context.read<Session>();
-    await guard(context, () async {
-      if (_register) {
-        await s.register(_user.text.trim(), _name.text.trim(), _pass.text);
-      } else {
-        await s.login(_user.text.trim(), _pass.text);
-      }
-    });
+    await guard(context, () => s.login(_user.text.trim(), _pass.text));
     if (mounted) setState(() => _busy = false);
   }
 
@@ -67,16 +60,16 @@ class _AuthScreenState extends State<AuthScreen> {
                 const Text('Oni-Messenger', textAlign: TextAlign.center, style: TextStyle(fontSize: 30, fontWeight: FontWeight.w800, color: kRed, letterSpacing: 1)),
                 const Text('Messages chiffrés de bout en bout', textAlign: TextAlign.center, style: TextStyle(color: kTextDim)),
                 const SizedBox(height: 28),
-                TextField(controller: _user, decoration: const InputDecoration(hintText: 'Pseudo', prefixIcon: Icon(Icons.alternate_email)), autocorrect: false),
-                if (_register) ...[
-                  const SizedBox(height: 12),
-                  TextField(controller: _name, decoration: const InputDecoration(hintText: 'Nom affiché', prefixIcon: Icon(Icons.badge_outlined))),
-                ],
+                TextField(
+                  controller: _user,
+                  decoration: const InputDecoration(hintText: 'Pseudo ou email Ashura', prefixIcon: Icon(Icons.alternate_email)),
+                  autocorrect: false,
+                ),
                 const SizedBox(height: 12),
                 TextField(
                   controller: _pass,
                   obscureText: true,
-                  decoration: InputDecoration(hintText: _register ? 'Mot de passe (8 caractères au moins)' : 'Mot de passe', prefixIcon: const Icon(Icons.lock_outline)),
+                  decoration: const InputDecoration(hintText: 'Mot de passe', prefixIcon: Icon(Icons.lock_outline)),
                   onSubmitted: (_) => _go(),
                 ),
                 const SizedBox(height: 20),
@@ -84,11 +77,33 @@ class _AuthScreenState extends State<AuthScreen> {
                   onPressed: _busy ? null : _go,
                   child: _busy
                       ? const SizedBox(width: 22, height: 22, child: CircularProgressIndicator(strokeWidth: 2, color: Colors.white))
-                      : Text(_register ? 'Créer mon compte' : 'Se connecter', style: const TextStyle(fontSize: 17)),
+                      : const Text('Se connecter', style: TextStyle(fontSize: 17)),
                 ),
-                TextButton(
-                  onPressed: () => setState(() => _register = !_register),
-                  child: Text(_register ? 'J\'ai déjà un compte' : 'Créer un compte', style: const TextStyle(color: kText)),
+                const SizedBox(height: 18),
+                Container(
+                  padding: const EdgeInsets.all(14),
+                  decoration: BoxDecoration(
+                    color: kSurface,
+                    borderRadius: BorderRadius.circular(14),
+                    border: Border.all(color: kSurface2),
+                  ),
+                  child: const Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text('Un seul compte', style: TextStyle(fontWeight: FontWeight.w700, color: kText)),
+                      SizedBox(height: 6),
+                      Text(
+                        'Votre compte Ashura fonctionne sur toutes les applications. '
+                        'Créez-le sur ashura-project.com/inscription, puis connectez-vous ici.',
+                        style: TextStyle(color: kTextDim, fontSize: 13, height: 1.35),
+                      ),
+                      SizedBox(height: 6),
+                      SelectableText(
+                        kRegisterUrl,
+                        style: TextStyle(color: kRed, fontSize: 13, fontWeight: FontWeight.w600),
+                      ),
+                    ],
+                  ),
                 ),
               ],
             ),

@@ -9,6 +9,8 @@ export function hashPassword(p) {
 }
 
 export function checkPassword(p, hash) {
+  // Les comptes du site n'ont pas de mot de passe local : la vérification se fait sur ashura-project.com.
+  if (!hash) return Promise.resolve(false);
   return bcrypt.compare(p, hash);
 }
 

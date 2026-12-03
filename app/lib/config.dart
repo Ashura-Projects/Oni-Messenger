@@ -2,6 +2,10 @@
 const String kServer = 'https://217-160-249-236.sslip.io';
 const String kWsServer = 'wss://217-160-249-236.sslip.io/ws';
 
+/// Compte unique Ashura : c'est celui du site, utilisé par toutes les applications.
+const String kSiteUrl = 'https://ashura-project.com';
+const String kRegisterUrl = '$kSiteUrl/inscription';
+
 /// Lien de téléchargement de l'application (toujours la dernière version publiée).
 const String kDownloadUrl = '$kServer/apk/oni-messenger.apk';
 

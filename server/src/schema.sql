@@ -13,6 +13,14 @@ CREATE TABLE IF NOT EXISTS users (
   created_at timestamptz NOT NULL DEFAULT now()
 );
 
+-- Comptes uniques : la ligne locale est rattachée au compte du site (users.id du site) et garde son jeton.
+ALTER TABLE users ADD COLUMN IF NOT EXISTS site_user_id bigint;
+ALTER TABLE users ADD COLUMN IF NOT EXISTS site_token text NOT NULL DEFAULT '';
+ALTER TABLE users ADD COLUMN IF NOT EXISTS site_synced_at timestamptz;
+ALTER TABLE users ADD COLUMN IF NOT EXISTS email text NOT NULL DEFAULT '';
+ALTER TABLE users ALTER COLUMN password_hash SET DEFAULT '';
+CREATE UNIQUE INDEX IF NOT EXISTS users_site_user ON users(site_user_id) WHERE site_user_id IS NOT NULL;
+
 CREATE TABLE IF NOT EXISTS contacts (
   user_id uuid NOT NULL REFERENCES users(id) ON DELETE CASCADE,
   contact_id uuid NOT NULL REFERENCES users(id) ON DELETE CASCADE,

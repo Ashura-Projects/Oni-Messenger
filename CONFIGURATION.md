@@ -4,6 +4,13 @@ Remplis les lignes après les deux-points, puis appuie sur **Commit changes** en
 ⚠️ **Aucun mot de passe ici** : ce fichier est visible dans le dépôt. Le mot de passe du VPS va dans
 Settings → Secrets and variables → Actions (voir en bas).
 
+## Comptes
+- Un seul compte pour tout Ashura : celui du site (`https://ashura-project.com`).
+  Oni-Messenger ne crée pas de compte : l'application se connecte à `POST /api/login` du site, garde
+  la session de son côté (le mot de passe n'est jamais stocké) et rafraîchit le profil par `GET /api/me`.
+  Réglage serveur : `SITE_API_URL=https://ashura-project.com` (vide = comptes locaux, pour les tests).
+- L'inscription se fait sur `ashura-project.com/inscription`.
+
 ## Serveur
 - IP du VPS : 217.160.249.236
 - Système du VPS (ex. Ubuntu 22.04, voir le panneau IONOS) :
